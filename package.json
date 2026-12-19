@@ -1,0 +1,54 @@
+{
+  "name": "rpv-api",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --watch src/server.ts",
+    "start": "node --env-file-if-exists=.env src/server.ts",
+    "generate": "prisma generate && graphql-codegen",
+    "codegen": "graphql-codegen",
+    "db:push": "prisma db push && prisma generate",
+    "db:reset": "prisma db push --force-reset && prisma generate",
+    "db:studio": "prisma studio",
+    "db:psql": "node --env-file-if-exists=.env scripts/psql.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "validate": "yarn typecheck && yarn lint && yarn format:check",
+    "postinstall": "prisma generate && graphql-codegen"
+  },
+  "dependencies": {
+    "@apollo/server": "^6.0.1",
+    "@as-integrations/express5": "^2.0.0",
+    "@graphql-tools/schema": "^11.0.10",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "graphql": "^17.1.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@graphql-codegen/cli": "^8.0.0",
+    "@graphql-codegen/typescript": "^7.0.2",
+    "@graphql-codegen/typescript-resolvers": "^7.0.1",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26",
+    "@types/pg": "^8.23.1",
+    "eslint": "^10",
+    "eslint-config-prettier": "^10.2.0",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.3",
+    "prisma": "7.10.1",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.76.0"
+  }
+}

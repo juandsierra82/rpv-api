@@ -1,0 +1,39 @@
+import type {
+  MutationResolvers,
+  PersonResolvers,
+  QueryResolvers,
+} from '../generated/resolvers-types.ts'
+import { notNull } from '../errors.ts'
+
+export const personQueries: QueryResolvers = {
+  people: (_parent, _args, { prisma }) => prisma.person.findMany({ orderBy: { name: 'asc' } }),
+  person: (_parent, { id }, { prisma }) => prisma.person.findUnique({ where: { id } }),
+}
+
+export const personMutations: MutationResolvers = {
+  createPerson: (_parent, { input }, { prisma }) => prisma.person.create({ data: input }),
+  updatePerson: (_parent, { id, input }, { prisma }) =>
+    prisma.person.update({
+      where: { id },
+      data: {
+        name: notNull(input.name, 'name'),
+        email: input.email,
+        phone: input.phone,
+        photoUrl: input.photoUrl,
+      },
+    }),
+  deletePerson: (_parent, { id }, { prisma }) => prisma.person.delete({ where: { id } }),
+}
+
+// Relation fields use findUnique(...).relation() so Prisma batches the lookups for lists (no N+1).
+export const Person: PersonResolvers = {
+  user: (person, _args, { prisma }) => prisma.user.findUnique({ where: { personId: person.id } }),
+  ownerships: async (person, _args, { prisma }) =>
+    (await prisma.person
+      .findUnique({ where: { id: person.id } })
+      .ownerships({ orderBy: { ownerSince: 'asc' } })) ?? [],
+  residences: async (person, _args, { prisma }) =>
+    (await prisma.person
+      .findUnique({ where: { id: person.id } })
+      .residences({ orderBy: { residentSince: 'asc' } })) ?? [],
+}

@@ -1,0 +1,6 @@
+node_modules
+yarn.lock
+src/generated
+src/graphql/generated
+# Markdown docs are hand-formatted (tables, notes)
+*.md

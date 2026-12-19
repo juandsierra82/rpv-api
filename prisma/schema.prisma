@@ -1,0 +1,129 @@
+// Royal Palm Villas API: database schema.
+// No migrations yet: after changing this file run `yarn db:push` to sync the database.
+// Until there is real data, `yarn db:reset` drops all tables and recreates them from this file.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  // Generated files are .ts and import each other with .ts extensions,
+  // so Node can run them directly (type stripping) without a build step.
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// An account that can sign in. Authentication will come from an external OAuth provider;
+/// for now this only records who the account belongs to.
+model User {
+  id        String   @id @default(uuid()) @db.Uuid
+  email     String   @unique
+  name      String?
+  /// Administrators manage site content. Not enforced yet.
+  isAdmin   Boolean  @default(false) @map("is_admin")
+  /// The resident or owner this account belongs to, if any.
+  personId  String?  @unique @map("person_id") @db.Uuid
+  person    Person?  @relation(fields: [personId], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("users")
+}
+
+/// A human being: owner, resident or both. Contact info is optional.
+model Person {
+  id         String         @id @default(uuid()) @db.Uuid
+  name       String
+  email      String?
+  phone      String?
+  photoUrl   String?        @map("photo_url")
+  user       User?
+  ownerships UnitOwner[]
+  residences UnitResident[]
+  createdAt  DateTime       @default(now()) @map("created_at")
+  updatedAt  DateTime       @updatedAt @map("updated_at")
+
+  @@map("people")
+}
+
+model Unit {
+  id        String         @id @default(uuid()) @db.Uuid
+  /// Unit number as shown on the door, e.g. "101".
+  number    String         @unique
+  floor     Int
+  owners    UnitOwner[]
+  residents UnitResident[]
+  createdAt DateTime       @default(now()) @map("created_at")
+  updatedAt DateTime       @updatedAt @map("updated_at")
+
+  @@index([floor])
+  @@map("units")
+}
+
+/// Link table: a person owns a unit since a date.
+model UnitOwner {
+  id         String   @id @default(uuid()) @db.Uuid
+  unitId     String   @map("unit_id") @db.Uuid
+  unit       Unit     @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  personId   String   @map("person_id") @db.Uuid
+  person     Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
+  ownerSince DateTime @map("owner_since") @db.Date
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@unique([unitId, personId])
+  @@index([personId])
+  @@map("unit_owners")
+}
+
+/// Link table: a person lives in a unit since a date.
+model UnitResident {
+  id            String   @id @default(uuid()) @db.Uuid
+  unitId        String   @map("unit_id") @db.Uuid
+  unit          Unit     @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  personId      String   @map("person_id") @db.Uuid
+  person        Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
+  residentSince DateTime @map("resident_since") @db.Date
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@unique([unitId, personId])
+  @@index([personId])
+  @@map("unit_residents")
+}
+
+model Announcement {
+  id        String   @id @default(uuid()) @db.Uuid
+  date      DateTime @db.Date
+  title     String
+  body      String
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([date])
+  @@map("announcements")
+}
+
+enum DocumentKind {
+  FILE
+  LINK
+}
+
+/// A document entry: a file (PDF) or an external link. Only metadata and the URL are stored.
+model Document {
+  id          String       @id @default(uuid()) @db.Uuid
+  /// Folder the document is grouped under, e.g. "Bylaws".
+  folder      String
+  kind        DocumentKind
+  title       String
+  description String?
+  url         String
+  /// Order within the folder (ascending).
+  sortOrder   Int          @default(0) @map("sort_order")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+
+  @@index([folder, sortOrder])
+  @@map("documents")
+}

@@ -1,0 +1,239 @@
+"""
+Calendar date in ISO format, e.g. "2027-01-14".
+"""
+scalar Date
+
+"""
+Timestamp in ISO 8601 format, e.g. "2026-12-19T15:04:05.000Z".
+"""
+scalar DateTime
+
+enum DocumentKind {
+  FILE
+  LINK
+}
+
+"""
+The user making the request, as reported by the auth service.
+Until OAuth is connected this is always the mock user.
+"""
+type CurrentUser {
+  id: ID!
+  name: String!
+  email: String!
+  isAdmin: Boolean!
+}
+
+type User {
+  id: ID!
+  email: String!
+  name: String
+  "Administrators manage site content. Not enforced yet."
+  isAdmin: Boolean!
+  person: Person
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+type Person {
+  id: ID!
+  name: String!
+  email: String
+  phone: String
+  photoUrl: String
+  user: User
+  ownerships: [UnitOwner!]!
+  residences: [UnitResident!]!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+type Unit {
+  id: ID!
+  number: String!
+  floor: Int!
+  owners: [UnitOwner!]!
+  residents: [UnitResident!]!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+type UnitOwner {
+  id: ID!
+  unit: Unit!
+  person: Person!
+  ownerSince: Date!
+}
+
+type UnitResident {
+  id: ID!
+  unit: Unit!
+  person: Person!
+  residentSince: Date!
+  "True when this resident also owns the unit (worked out, not stored)."
+  isOwner: Boolean!
+}
+
+type Announcement {
+  id: ID!
+  date: Date!
+  title: String!
+  body: String!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+type Document {
+  id: ID!
+  folder: String!
+  kind: DocumentKind!
+  title: String!
+  description: String
+  url: String!
+  sortOrder: Int!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"Documents grouped by folder, in the shape the frontend's documents page uses."
+type DocumentFolder {
+  name: String!
+  documents: [Document!]!
+}
+
+type Query {
+  "The user making the request (the mock user until OAuth is connected). Null when anonymous."
+  me: CurrentUser
+
+  users: [User!]!
+  user(id: ID!): User
+
+  people: [Person!]!
+  person(id: ID!): Person
+
+  "All units ordered by number, optionally filtered to one floor."
+  units(floor: Int): [Unit!]!
+  unit(number: String!): Unit
+
+  "Newest first."
+  announcements: [Announcement!]!
+  announcement(id: ID!): Announcement
+
+  documents(folder: String): [Document!]!
+  document(id: ID!): Document
+  documentFolders: [DocumentFolder!]!
+}
+
+input CreateUserInput {
+  email: String!
+  name: String
+  "Defaults to false."
+  isAdmin: Boolean
+  personId: ID
+}
+
+"Omitted fields stay unchanged; null clears a nullable field."
+input UpdateUserInput {
+  email: String
+  name: String
+  isAdmin: Boolean
+  personId: ID
+}
+
+input CreatePersonInput {
+  name: String!
+  email: String
+  phone: String
+  photoUrl: String
+}
+
+input UpdatePersonInput {
+  name: String
+  email: String
+  phone: String
+  photoUrl: String
+}
+
+input CreateUnitInput {
+  number: String!
+  floor: Int!
+}
+
+input UpdateUnitInput {
+  number: String
+  floor: Int
+}
+
+input AddUnitOwnerInput {
+  unitId: ID!
+  personId: ID!
+  ownerSince: Date!
+}
+
+input AddUnitResidentInput {
+  unitId: ID!
+  personId: ID!
+  residentSince: Date!
+}
+
+input CreateAnnouncementInput {
+  date: Date!
+  title: String!
+  body: String!
+}
+
+input UpdateAnnouncementInput {
+  date: Date
+  title: String
+  body: String
+}
+
+input CreateDocumentInput {
+  folder: String!
+  kind: DocumentKind!
+  title: String!
+  description: String
+  url: String!
+  sortOrder: Int
+}
+
+input UpdateDocumentInput {
+  folder: String
+  kind: DocumentKind
+  title: String
+  description: String
+  url: String
+  sortOrder: Int
+}
+
+type Mutation {
+  createUser(input: CreateUserInput!): User!
+  updateUser(id: ID!, input: UpdateUserInput!): User!
+  deleteUser(id: ID!): User!
+
+  createPerson(input: CreatePersonInput!): Person!
+  updatePerson(id: ID!, input: UpdatePersonInput!): Person!
+  "Also removes the person's ownership and residence records."
+  deletePerson(id: ID!): Person!
+
+  createUnit(input: CreateUnitInput!): Unit!
+  updateUnit(id: ID!, input: UpdateUnitInput!): Unit!
+  "Also removes the unit's ownership and residence records."
+  deleteUnit(id: ID!): Unit!
+
+  addUnitOwner(input: AddUnitOwnerInput!): UnitOwner!
+  updateUnitOwner(id: ID!, ownerSince: Date!): UnitOwner!
+  removeUnitOwner(id: ID!): UnitOwner!
+
+  addUnitResident(input: AddUnitResidentInput!): UnitResident!
+  updateUnitResident(id: ID!, residentSince: Date!): UnitResident!
+  removeUnitResident(id: ID!): UnitResident!
+
+  createAnnouncement(input: CreateAnnouncementInput!): Announcement!
+  updateAnnouncement(id: ID!, input: UpdateAnnouncementInput!): Announcement!
+  deleteAnnouncement(id: ID!): Announcement!
+
+  createDocument(input: CreateDocumentInput!): Document!
+  updateDocument(id: ID!, input: UpdateDocumentInput!): Document!
+  deleteDocument(id: ID!): Document!
+}
