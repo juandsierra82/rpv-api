@@ -8,6 +8,13 @@ import type { SignInLinkService } from './auth/signInLinks.ts'
 import type { AuthService } from './auth/authService.ts'
 import { authenticate, requireUser } from './auth/middleware.ts'
 import { fileAccess } from './fileAccess.ts'
+import {
+  depthLimit,
+  filesLimit,
+  graphqlLimit,
+  MAX_QUERY_DEPTH,
+  redeemSignInLinkLimit,
+} from './limits.ts'
 import { createAuthRouter } from './auth/router.ts'
 import type { PrismaClient } from './generated/prisma/client.ts'
 import { createAccess } from './graphql/access.ts'
@@ -53,12 +60,15 @@ export async function createApp({
     schema,
     introspection: !isProduction,
     formatError: createFormatError(isProduction),
+    validationRules: [depthLimit(MAX_QUERY_DEPTH)],
     // Lets in-flight requests finish when the server shuts down.
     plugins: [ApolloServerPluginDrainHttpServer({ httpServer }), loggingPlugin, authPlugin],
   })
   await apollo.start()
 
   app.disable('x-powered-by')
+  // In production Caddy sits in front: req.ip comes from its X-Forwarded-For (see limits.ts).
+  if (isProduction) app.set('trust proxy', 1)
   app.use(requestLogger)
   app.use(cors({ origin: corsOrigins, credentials: true }))
   app.use(express.json({ limit: '1mb' }))
@@ -75,10 +85,12 @@ export async function createApp({
 
   app.use('/auth', createAuthRouter())
 
-  app.use('/files', requireUser, fileAccess(prisma), files)
+  app.use('/files', filesLimit, requireUser, fileAccess(prisma), files)
 
   app.use(
     '/graphql',
+    graphqlLimit,
+    redeemSignInLinkLimit,
     expressMiddleware(apollo, {
       context: ({ res }) =>
         Promise.resolve({
