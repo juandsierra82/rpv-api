@@ -3,6 +3,8 @@ import { authMutations, authQueries } from './auth.ts'
 import { announcementMutations, announcementQueries } from './announcements.ts'
 import { Document, documentMutations, documentQueries } from './documents.ts'
 import { Person, personMutations, personQueries } from './people.ts'
+import { BoardMember, boardQueries } from './board.ts'
+import { Role, RoleAssignment, roleMutations, roleQueries } from './roles.ts'
 import { DateScalar, DateTimeScalar } from './scalars.ts'
 import { transactionMutations, transactionQueries, UnitTransaction } from './transactions.ts'
 import { Unit, UnitOwner, UnitResident, unitMutations, unitQueries } from './units.ts'
@@ -17,6 +19,8 @@ export const resolvers: Resolvers = {
     ...personQueries,
     ...unitQueries,
     ...transactionQueries,
+    ...roleQueries,
+    ...boardQueries,
     ...announcementQueries,
     ...documentQueries,
   },
@@ -26,6 +30,7 @@ export const resolvers: Resolvers = {
     ...personMutations,
     ...unitMutations,
     ...transactionMutations,
+    ...roleMutations,
     ...announcementMutations,
     ...documentMutations,
   },
@@ -36,4 +41,7 @@ export const resolvers: Resolvers = {
   UnitResident,
   UnitTransaction,
   Document,
+  Role,
+  RoleAssignment,
+  BoardMember,
 }

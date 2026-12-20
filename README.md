@@ -11,7 +11,7 @@ GraphQL API for the Royal Palm Villas Condominiums website ([`rpv-frontend`](../
 | `GET /auth/me` | The current user for the Bearer token sent; 401 without a valid one (see section 9). |
 | `GET /files/...` | Document files (e.g. `/files/bylaws/rpv-rules-and-regulations.pdf`) from `FILES_DIR`; 401 without a valid Bearer token. |
 
-The plan and decisions behind this first version are in [`initial-plan/initial-mvp.md`](initial-plan/initial-mvp.md).
+Plans and decisions are in [`intents/`](intents): the first version in [`intents/initial-mvp.md`](intents/initial-mvp.md), the board and roles in [`intents/board-and-roles.md`](intents/board-and-roles.md).
 
 ---
 
@@ -91,10 +91,10 @@ yarn db:seed <file.json>    # any seed file in the same format
 ```
 
 - **The real data stays out of git:** `data-assets/` (the source files: directory and PDFs), `local-seeds/` (the seed file built from them) and `storage/` (the files the API serves) are all git-ignored. `seeds/` is committed and empty for now, ready for randomized sample data.
-- **Runner:** [`scripts/seed.ts`](scripts/seed.ts) loads one JSON file in a single transaction: `people` (each with a `key`), `units` (owners and residents refer to people by key), `documents` and `users`.
+- **Runner:** [`scripts/seed.ts`](scripts/seed.ts) loads one JSON file in a single transaction: `people` (each with a `key`), `units` (owners and residents refer to people by key), `documents`, `users`, `roles` and `roleAssignments` (`{ "person": key, "role": code, "serviceStart"?, "serviceEnd"? }`).
   - Emails are lowercased.
   - For a FILE document, the runner copies `file.source` to `FILES_DIR/file.storedAs`, and its URL becomes `/files/<storedAs>`.
-- **It never overwrites:** it refuses to run while `units`, `people`, `users` or `documents` have rows. To re-seed, run `yarn db:reset` first.
+- **It never overwrites:** it refuses to run while `units`, `people`, `users`, `documents` or `roles` have rows. To re-seed, run `yarn db:reset` first.
 
 ## 5. Run the server
 
@@ -178,6 +178,17 @@ curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKE
 # Announcements (newest first) and generic documents grouped by path
 curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" \
   -d '{ "query": "{ announcements { id date title body } documentFolders { path name documents { kind title url } } }" }' | jq
+
+# The current board, flattened for display (same fields as the frontend's BoardMember)
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" \
+  -d '{ "query": "{ board { id name title unit email phone photoUrl } }" }' | jq
+# {"data":{"board":[{"id":"…","name":"Juan D Sierra","title":"President","unit":"304",…}, …]}}
+
+# The board on a past day, and one seat by id
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
+  "query": "query ($id: ID!) { board(asOf: \"2026-01-01\") { name title } boardMember(id: $id) { name title unit } }",
+  "variables": { "id": "<a board seat id>" }
+}' | jq
 
 # People and user accounts
 curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" \
@@ -283,6 +294,9 @@ Deleting a unit or person also deletes their ownership and residence records. De
 | Unit owner | via `Unit.owners` / `Person.ownerships` | `addUnitOwner`, `updateUnitOwner`, `removeUnitOwner` |
 | Unit resident | via `Unit.residents` / `Person.residences` | `addUnitResident`, `updateUnitResident`, `removeUnitResident` |
 | Unit ledger | `Unit.balanceCents`, `Unit.transactions`, `unitTransaction(id)` | `createUnitTransaction`, `updateUnitTransaction`, `deleteUnitTransaction` |
+| Role | `roles`, `role(code)`, `Role.holders(current)` | `createRole`, `updateRole`, `deleteRole` |
+| Board | `board(asOf)`, `boardMember(id)` | via role assignments: `assignRole`, `updateRoleAssignment`, `removeRoleAssignment` |
+| Role assignment | `Person.roles(current)`, `Person.isMember`, `Role.holders` | `assignRole`, `updateRoleAssignment`, `removeRoleAssignment` |
 | Announcement | `announcements`, `announcement(id)` | `createAnnouncement`, `updateAnnouncement`, `deleteAnnouncement` |
 | Document | `documents(namespacePrefix)`, `document(id)`, `documentFolders(namespacePrefix)`, `Unit.documents`, `Person.documents` | `createDocument`, `updateDocument`, `deleteDocument`, `addDocumentSection`, `updateDocumentSection`, `removeDocumentSection` |
 
@@ -293,10 +307,10 @@ Errors come back in `errors[].extensions.code`:
 | Code | When |
 |---|---|
 | `UNAUTHENTICATED` (HTTP 401) | No token, an invalid token, or an expired one. The whole request is rejected |
-| `BAD_USER_INPUT` | An invalid value passed in `variables` (e.g. date `2027-02-30`), an id that isn't a UUID, a referenced unit or person that doesn't exist, `null` for a required field, an amount of 0 or less, or a ledger entry that applies to itself or to another unit's entry |
+| `BAD_USER_INPUT` | An invalid value passed in `variables` (e.g. date `2027-02-30`), an id that isn't a UUID, a referenced unit or person that doesn't exist, `null` for a required field, an amount of 0 or less, a ledger entry that applies to itself or to another unit's entry, an unknown role code, a board role for someone who owns no unit, or `serviceEnd` before `serviceStart` |
 | `GRAPHQL_VALIDATION_FAILED` | The same kind of invalid value written straight into the query text instead of passed as a variable |
 | `NOT_FOUND` | Update or delete of a record that doesn't exist |
-| `CONFLICT` | Duplicate unit number, user email, or owner/resident link; deleting a unit that still has ledger entries or documents, or a person that still has documents |
+| `CONFLICT` | Duplicate unit number, user email, or owner/resident link; deleting a unit that still has ledger entries or documents, or a person that still has documents; deleting a role that is assigned; a role already full (`maxHolders`) or held by the same person for an overlapping period |
 
 Outside production, errors also include a `stacktrace` for debugging.
 
@@ -344,8 +358,9 @@ SELECT date, title FROM announcements ORDER BY date DESC LIMIT 5;
 users ──(0..1)── people ──< unit_owners    >── units
                    │    └─< unit_residents >──┘   │
                    └─(person)──< unit_transactions >┘
-                                  └─ applies_to → another unit_transactions row
-announcements            documents
+                   │              └─ applies_to → another unit_transactions row
+                   └──< person_roles >── roles
+announcements            documents ──< document_sections
 ```
 
 | Table | Key columns |
@@ -359,6 +374,8 @@ announcements            documents
 | `announcements` | `date`, `title`, `body` |
 | `documents` | `namespace_prefix` (indexed slug path), `kind` (`FILE` / `LINK`), `title`, `description`, `url`, `sort_order`, `resource_type` (`UNIT` / `PERSON`), `resource_id` |
 | `document_sections` | `document_id`, `label` (e.g. "§ 718.111"), `title`, `url`, `sort_order`; deleted with their document |
+| `roles` | `code` (unique, e.g. `BOARD_PRESIDENT`), `name` (the title), `description`, `is_board`, `max_holders` (null = no limit), `sort_order` |
+| `person_roles` | `person_id`, `role_id`, `service_start`, `service_end` (dates, both optional); deleted with their person |
 
 Every table has a UUID `id`, `created_at` and `updated_at`. A resident's `isOwner` field in GraphQL is worked out from `unit_owners`; it isn't stored.
 
@@ -369,6 +386,18 @@ Every table has a UUID `id`, `created_at` and `updated_at`. A resident's `isOwne
 - **Owner:** a document is generic (no resource), or belongs to one unit or one person (`resourceType` + `resourceId`). Only generic documents appear in `documents` and `documentFolders`. A unit's or person's documents appear under `Unit.documents` / `Person.documents`.
 - **No foreign key:** `resourceId` points to a unit or a person depending on `resourceType`, so the database can't check it. The API checks the record exists, and refuses to delete a unit or person that still has documents (`CONFLICT`).
 - **Sections:** a document can list links to its parts, e.g. the sections of a statute (`label` "§ 718.111", `title` "The association"). Read them with `Document.sections`, in `sortOrder`. Create them with the document (`sections` in `createDocument`) or one at a time (`addDocumentSection`).
+
+**Board and roles** (plan: [`intents/board-and-roles.md`](intents/board-and-roles.md)):
+- **Roles are rows:** President, VP, Treasurer, Associate and Building Supervisor are seeded. A new kind (e.g. a committee) is a new row, added with `createRole`.
+- **Membership isn't a role:** `Person.isMember` is true when the person owns a unit.
+- **Service dates:** an assignment serves today when `serviceStart` is empty or ≤ today and `serviceEnd` is empty or ≥ today. End a term with `updateRoleAssignment(id, { serviceEnd })`. The record stays, and `holders(current: false)` / `Person.roles(current: false)` include it.
+- **Rules:**
+  - board roles (`isBoard`) need a person who owns a unit
+  - `maxHolders` limits how many people serve in overlapping periods (1 for President, VP and Treasurer)
+  - a person can't hold the same role twice in overlapping periods
+- **`board`:** returns `BoardMember` entries, flattened for display with the frontend's field names: `id`, `name`, `title` (the role name), `unit` (e.g. "304", or "203, 204" for someone owning two), `email`, `phone`, `photoUrl`. Also `personId`, `roleCode`, `unitNumbers`, `serviceStart`, `serviceEnd` and `person`.
+  - Order: President first (role `sortOrder`), then by name.
+  - `board(asOf: "2026-01-01")` shows the board on another day; `boardMember(id)` returns one seat.
 
 ## 9. Authentication
 
@@ -444,8 +473,7 @@ yarn test:watch   # re-run on file changes
 ## 13. Project structure
 
 ```
-initial-plan/
-  initial-mvp.md         MVP plan and decisions
+intents/                 plans and decisions (initial-mvp.md, board-and-roles.md)
 prisma/
   schema.prisma          database models (single schema, no migrations yet)
 prisma7.config.ts        Prisma CLI config (loads .env)

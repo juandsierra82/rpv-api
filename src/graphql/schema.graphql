@@ -79,6 +79,10 @@ type Person {
   residences: [UnitResident!]!
   "Documents that belong to this person, ordered by path."
   documents: [Document!]!
+  "True when the person owns at least one unit (HOA membership comes from ownership)."
+  isMember: Boolean!
+  "The person's roles, by role order. By default only those they serve in now; current: false includes past and future terms."
+  roles(current: Boolean = true): [RoleAssignment!]!
   createdAt: DateTime!
   updatedAt: DateTime!
 }
@@ -171,6 +175,74 @@ type UnitTransaction {
   updatedAt: DateTime!
 }
 
+"A position people can hold, e.g. board president or building supervisor."
+type Role {
+  id: ID!
+  "Stable identifier, e.g. \"BOARD_PRESIDENT\"."
+  code: String!
+  "Shown as the title, e.g. \"President\"."
+  name: String!
+  description: String!
+  "Board roles require the holder to own a unit, and appear in the board query."
+  isBoard: Boolean!
+  "Most people who can serve at the same time; null means no limit."
+  maxHolders: Int
+  sortOrder: Int!
+  "The people in this role, ordered by name. By default only those serving now."
+  holders(current: Boolean = true): [RoleAssignment!]!
+}
+
+"A person serving in a role. The person's and role's details are on the record itself."
+type RoleAssignment {
+  "The assignment's id (use it with updateRoleAssignment / removeRoleAssignment)."
+  id: ID!
+  personId: ID!
+  name: String!
+  email: String
+  phone: String
+  photoUrl: String
+  "Units the person owns."
+  unitNumbers: [String!]!
+  roleCode: String!
+  "The role's title, e.g. \"President\"."
+  roleName: String!
+  isBoard: Boolean!
+  "First day of service, when known."
+  serviceStart: Date
+  "Last day of service; null while the term is open-ended."
+  serviceEnd: Date
+  "True when serving today."
+  isCurrent: Boolean!
+  role: Role!
+  person: Person!
+}
+
+"""
+A seat on the board, flattened for display: the person's details, their title and their unit
+on the entry itself. Field names match the frontend's BoardMember.
+"""
+type BoardMember {
+  "The seat's id (the role assignment; use it with updateRoleAssignment / removeRoleAssignment)."
+  id: ID!
+  personId: ID!
+  name: String!
+  "The role's title, e.g. \"President\"."
+  title: String!
+  "e.g. \"BOARD_PRESIDENT\"."
+  roleCode: String!
+  "Units the person owns, as display text, e.g. \"304\" or \"203, 204\"."
+  unit: String!
+  unitNumbers: [String!]!
+  email: String
+  phone: String
+  photoUrl: String
+  "First day of service, when known."
+  serviceStart: Date
+  "Last day of service; null while the term is open-ended."
+  serviceEnd: Date
+  person: Person!
+}
+
 type Announcement {
   id: ID!
   date: Date!
@@ -239,6 +311,14 @@ type Query {
   unit(number: String!): Unit
 
   unitTransaction(id: ID!): UnitTransaction
+
+  "All roles, in sortOrder."
+  roles: [Role!]!
+  role(code: String!): Role
+  "The board on a day (default today): one entry per seat, President first, then by name."
+  board(asOf: Date): [BoardMember!]!
+  "One board seat by its id (BoardMember.id); null if it doesn't exist or isn't a board role."
+  boardMember(id: ID!): BoardMember
 
   "Newest first."
   announcements: [Announcement!]!
@@ -341,6 +421,40 @@ input UpdateUnitTransactionInput {
   method: PaymentMethod
   reference: String
   appliesToId: ID
+}
+
+input CreateRoleInput {
+  code: String!
+  name: String!
+  description: String!
+  "Defaults to false."
+  isBoard: Boolean
+  maxHolders: Int
+  sortOrder: Int
+}
+
+input UpdateRoleInput {
+  code: String
+  name: String
+  description: String
+  isBoard: Boolean
+  "null removes the limit."
+  maxHolders: Int
+  sortOrder: Int
+}
+
+input AssignRoleInput {
+  personId: ID!
+  "e.g. \"BOARD_TREASURER\""
+  roleCode: String!
+  serviceStart: Date
+  serviceEnd: Date
+}
+
+"Omitted fields stay unchanged; null clears a date. Set serviceEnd to end a term."
+input UpdateRoleAssignmentInput {
+  serviceStart: Date
+  serviceEnd: Date
 }
 
 input CreateAnnouncementInput {
@@ -447,6 +561,20 @@ type Mutation {
   updateUnitTransaction(id: ID!, input: UpdateUnitTransactionInput!): UnitTransaction!
   "Entries that applied to this one are kept, with appliesTo cleared."
   deleteUnitTransaction(id: ID!): UnitTransaction!
+
+  createRole(input: CreateRoleInput!): Role!
+  updateRole(id: ID!, input: UpdateRoleInput!): Role!
+  "Fails with CONFLICT while anyone holds the role, including past terms."
+  deleteRole(id: ID!): Role!
+
+  """
+  Puts a person in a role. Board roles require the person to own a unit; roles with maxHolders
+  can't have more people serving at the same time (CONFLICT).
+  """
+  assignRole(input: AssignRoleInput!): RoleAssignment!
+  updateRoleAssignment(id: ID!, input: UpdateRoleAssignmentInput!): RoleAssignment!
+  "Deletes the record. To end a term and keep the history, set serviceEnd instead."
+  removeRoleAssignment(id: ID!): RoleAssignment!
 
   createAnnouncement(input: CreateAnnouncementInput!): Announcement!
   updateAnnouncement(id: ID!, input: UpdateAnnouncementInput!): Announcement!

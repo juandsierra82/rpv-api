@@ -17,7 +17,7 @@ Prioritize correctness, simplicity, and consistency with the existing project.
 ## Project Awareness
 - Inspect the project structure before making changes.
 - Read `package.json` and understand available dependencies and scripts.
-- Read `README.md` and `initial-plan/initial-mvp.md` for setup, decisions, and current status.
+- Read `README.md` and the plans in `intents/` (start with `intents/initial-mvp.md`) for setup, decisions, and current status.
 - Follow existing architecture and coding conventions.
 - Reuse existing modules and utilities whenever practical.
 - Never assume a library or dependency is installed.

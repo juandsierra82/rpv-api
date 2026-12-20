@@ -5,6 +5,7 @@ import type {
 } from '../generated/resolvers-types.ts'
 import { notNull } from '../errors.ts'
 import { assertNoDocuments } from './documents.ts'
+import { personRoleFields } from './roles.ts'
 
 export const personQueries: QueryResolvers = {
   people: (_parent, _args, { prisma }) => prisma.person.findMany({ orderBy: { name: 'asc' } }),
@@ -31,6 +32,7 @@ export const personMutations: MutationResolvers = {
 
 // Relation fields use findUnique(...).relation() so Prisma batches the lookups for lists (no N+1).
 export const Person: PersonResolvers = {
+  ...personRoleFields,
   user: (person, _args, { prisma }) => prisma.user.findUnique({ where: { personId: person.id } }),
   ownerships: async (person, _args, { prisma }) =>
     (await prisma.person

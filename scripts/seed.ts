@@ -40,12 +40,34 @@ interface SeedUser {
   person?: string
 }
 
+interface SeedRole {
+  code: string
+  name: string
+  description: string
+  isBoard?: boolean
+  maxHolders?: number
+  sortOrder?: number
+}
+
+interface SeedRoleAssignment {
+  person: string
+  /** A role `code`. */
+  role: string
+  /** YYYY-MM-DD */
+  serviceStart?: string
+  serviceEnd?: string
+}
+
 interface SeedData {
   people: SeedPerson[]
   units: SeedUnit[]
   documents: SeedDocument[]
   users: SeedUser[]
+  roles?: SeedRole[]
+  roleAssignments?: SeedRoleAssignment[]
 }
+
+const date = (value: string | undefined) => (value ? new Date(`${value}T00:00:00.000Z`) : null)
 
 const file = process.argv[2]
 if (!file) {
@@ -61,6 +83,7 @@ try {
     people: await prisma.person.count(),
     users: await prisma.user.count(),
     documents: await prisma.document.count(),
+    roles: await prisma.role.count(),
   }
   const filled = Object.entries(counts).filter(([, count]) => count > 0)
   if (filled.length > 0) {
@@ -138,13 +161,33 @@ try {
           },
         })
       }
+
+      const roleIds = new Map<string, string>()
+      for (const role of data.roles ?? []) {
+        const created = await tx.role.create({ data: role })
+        roleIds.set(role.code, created.id)
+      }
+
+      for (const assignment of data.roleAssignments ?? []) {
+        const roleId = roleIds.get(assignment.role)
+        if (!roleId) throw new Error(`Unknown role code "${assignment.role}" in ${file}.`)
+        await tx.personRole.create({
+          data: {
+            personId: personId(assignment.person),
+            roleId,
+            serviceStart: date(assignment.serviceStart),
+            serviceEnd: date(assignment.serviceEnd),
+          },
+        })
+      }
     },
     { timeout: 60_000 },
   )
 
   console.log(
     `Seeded from ${file}: ${String(data.people.length)} people, ${String(data.units.length)} units, ` +
-      `${String(data.documents.length)} documents, ${String(data.users.length)} users.`,
+      `${String(data.documents.length)} documents, ${String(data.users.length)} users, ` +
+      `${String(data.roles?.length ?? 0)} roles, ${String(data.roleAssignments?.length ?? 0)} role assignments.`,
   )
 } catch (error) {
   console.error(error instanceof Error ? error.message : error)

@@ -42,6 +42,7 @@ model Person {
   ownerships   UnitOwner[]
   residences   UnitResident[]
   transactions UnitTransaction[]
+  roles        PersonRole[]
   createdAt    DateTime          @default(now()) @map("created_at")
   updatedAt    DateTime          @updatedAt @map("updated_at")
 
@@ -164,6 +165,45 @@ model UnitTransaction {
   @@index([personId])
   @@index([appliesToId])
   @@map("unit_transactions")
+}
+
+/// A position people can hold, e.g. board president or building supervisor. New roles are rows, not schema changes.
+/// HOA membership isn't a role: it comes from owning a unit.
+model Role {
+  id          String       @id @default(uuid()) @db.Uuid
+  /// Stable identifier used by clients, e.g. "BOARD_PRESIDENT".
+  code        String       @unique
+  /// Shown as the title, e.g. "President".
+  name        String
+  description String
+  /// Board roles require the holder to own a unit, and appear in the `board` query.
+  isBoard     Boolean      @default(false) @map("is_board")
+  /// Most people who can serve in this role at the same time; null means no limit.
+  maxHolders  Int?         @map("max_holders")
+  sortOrder   Int          @default(0) @map("sort_order")
+  assignments PersonRole[]
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+
+  @@map("roles")
+}
+
+/// A person serving in a role, with the dates of service when known. Ending a term sets serviceEnd; the row stays as history.
+model PersonRole {
+  id           String    @id @default(uuid()) @db.Uuid
+  personId     String    @map("person_id") @db.Uuid
+  person       Person    @relation(fields: [personId], references: [id], onDelete: Cascade)
+  roleId       String    @map("role_id") @db.Uuid
+  /// Restrict: a role can't be deleted while it's assigned.
+  role         Role      @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  serviceStart DateTime? @map("service_start") @db.Date
+  serviceEnd   DateTime? @map("service_end") @db.Date
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  @@index([personId])
+  @@index([roleId, serviceEnd])
+  @@map("person_roles")
 }
 
 model Announcement {

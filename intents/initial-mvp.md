@@ -5,8 +5,8 @@
 
 This first version sets up the foundation: the PostgreSQL database, the Prisma models, a GraphQL API with resolvers, an Express server, and a separate authentication module. It runs locally against a native Postgres; the same database engine will be used remotely once the API is deployed.
 
-**Status (2026-12-20):** the MVP and the additions in steps 12–17 are done and tested against the local database.
-- **Database:** 9 tables, seeded with the real data from `local-seeds/seed.json`: 21 units, 38 people, 29 owner links, 30 residents, 1 admin user, 5 documents (3 PDFs served from `/files`, 2 links) and 7 document sections.
+**Status (2026-12-20):** the MVP and the additions in steps 12–19 are done and tested against the local database.
+- **Database:** 11 tables, seeded with the real data from `local-seeds/seed.json`: 21 units, 38 people, 29 owner links, 30 residents, 1 admin user, 5 documents (3 PDFs served from `/files`, 2 links), 7 document sections, 5 roles and the current board (5 assignments).
 - **Rebuilding:** `yarn db:reset` followed by `yarn db:seed:local` rebuilds it from scratch (verified 2026-12-20).
 - **Still open:** the initial git commit (step 11), switching the frontend to this API, and the "later" items below.
 
@@ -106,7 +106,7 @@ The frontend's "Current owner" badge becomes `UnitResident.isOwner`. The API wor
 
 ## File structure
 ```
-initial-plan/initial-mvp.md   this plan
+intents/initial-mvp.md        this plan
 prisma/schema.prisma          database models (single schema, no migrations)
 prisma7.config.ts             Prisma CLI config
 codegen.ts                    GraphQL Code Generator config
@@ -148,6 +148,7 @@ src/
     - **Dates:** `ownerSince` and `residentSince` were made optional and left empty.
 17. ✅ Florida statute links: two LINK documents under `florida-condo-statutes`, and document sections (the 7 Chapter 718 sections), copied from the frontend's data.
 18. ✅ Unit tests (Vitest, mocked Prisma): every resolver, the scalars, the error mapping, the balance calculation and the documents batch loader. 160 tests, part of `yarn validate`.
+19. ✅ Board and roles (2026-12-20): `roles` and `person_roles` tables with service dates, the `board` query, and the current board seeded. Plan and decisions: [`board-and-roles.md`](board-and-roles.md). Minutes are planned there, not built.
 
 ## Verification
 - `yarn validate`: the type check, lint and Prettier check all pass.
@@ -160,7 +161,7 @@ src/
   - create a unit, a person, an owner link and a resident link; query `units` and check `isOwner`
   - update, then delete
   - check the error codes: a duplicate unit number returns `CONFLICT`, deleting a missing id returns `NOT_FOUND`, a bad date returns `BAD_USER_INPUT`
-- psql: `\dt` lists the 9 tables, and the README's example queries run.
+- psql: `\dt` lists the 11 tables, and the README's example queries run.
 
 ## Deployment & auth direction (exploring, 2026-12-19)
 Nothing here is decided yet; it records where the discussion landed.
@@ -205,7 +206,8 @@ Browser ──► one app (e.g. on Fly.io) ──► Postgres on Neon (same regi
   - the mock auth service stays for local development
 - **Migrations:** switch from `db push` to `prisma migrate`, starting with a baseline migration. Do this before any data is entered that isn't in the seed. Until then, everything in the database can be rebuilt with `db:reset` + `db:seed:local`. Note: the post-push SQL (the generated `year` column and the check constraints) has to become part of a migration.
 - **Other frontend data:**
-  - board members (`board.ts`), community groups (`community.ts`), projects (`projects.ts`) and the management company aren't modeled yet
+  - board members are modeled (step 19); the frontend still uses its own `board.ts` until it switches to the `board` query
+  - community groups (`community.ts`), projects (`projects.ts`) and the management company aren't modeled yet
   - announcements are modeled but not seeded; the frontend still uses its own `announcements.ts`
   - documents have no custom folder order, and folder names can't be set exactly (they come from the path)
 - **Documents:** uploads, S3/R2 storage, and who can see which document (visibility deferred by the user). Today any logged-in user can download any file.

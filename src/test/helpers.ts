@@ -5,6 +5,7 @@ import type { GraphQLContext } from '../graphql/context.ts'
 
 const methods = [
   'findMany',
+  'findFirst',
   'findUnique',
   'findUniqueOrThrow',
   'create',
@@ -31,6 +32,8 @@ export function mockPrisma() {
     announcement: mockModel(),
     document: mockModel(),
     documentSection: mockModel(),
+    role: mockModel(),
+    personRole: mockModel(),
     $transaction: vi.fn(),
   }
   prisma.$transaction.mockImplementation((callback: (tx: typeof prisma) => unknown) =>

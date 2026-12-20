@@ -11,6 +11,7 @@ import { badUserInput, conflict, notNull } from '../errors.ts'
 import type { GraphQLContext } from '../context.ts'
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.ts'
 import { assertNoDocuments } from './documents.ts'
+import { personFields } from './personFields.ts'
 
 const residentOrder: Prisma.UnitResidentOrderByWithRelationInput[] = [
   { residentSince: 'asc' },
@@ -114,24 +115,13 @@ interface Link {
 
 const unitOf = (link: Link, prisma: PrismaClient) =>
   prisma.unit.findUniqueOrThrow({ where: { id: link.unitId } })
-const personOf = (link: Link, prisma: PrismaClient) =>
-  prisma.person.findUniqueOrThrow({ where: { id: link.personId } })
 
 // Shared by UnitOwner and UnitResident: the person's and unit's details on the link itself.
-// Prisma batches these findUnique lookups, so lists don't cause N+1 queries.
 const linkFields = {
+  ...personFields,
   unit: (link: Link, _args: unknown, { prisma }: GraphQLContext) => unitOf(link, prisma),
   unitNumber: async (link: Link, _args: unknown, { prisma }: GraphQLContext) =>
     (await unitOf(link, prisma)).number,
-  person: (link: Link, _args: unknown, { prisma }: GraphQLContext) => personOf(link, prisma),
-  name: async (link: Link, _args: unknown, { prisma }: GraphQLContext) =>
-    (await personOf(link, prisma)).name,
-  email: async (link: Link, _args: unknown, { prisma }: GraphQLContext) =>
-    (await personOf(link, prisma)).email,
-  phone: async (link: Link, _args: unknown, { prisma }: GraphQLContext) =>
-    (await personOf(link, prisma)).phone,
-  photoUrl: async (link: Link, _args: unknown, { prisma }: GraphQLContext) =>
-    (await personOf(link, prisma)).photoUrl,
 }
 
 export const UnitOwner: UnitOwnerResolvers = {
