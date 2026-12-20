@@ -6,8 +6,9 @@
 This first version sets up the foundation: the PostgreSQL database, the Prisma models, a GraphQL API with resolvers, an Express server, and a separate authentication module. It runs locally against a native Postgres; the same database engine will be used remotely once the API is deployed.
 
 **Status (2026-12-20):** the MVP and the additions in steps 12–19 are done and tested against the local database.
-- **Database:** 11 tables, seeded with the real data from `local-seeds/seed.json`: 21 units, 38 people, 29 owner links, 30 residents, 1 admin user, 5 documents (3 PDFs served from `/files`, 2 links), 7 document sections, 5 roles and the current board (5 assignments).
+- **Database:** 13 tables, seeded with the real data from `local-seeds/seed.json`: 21 units, 38 people, 29 owner links, 30 residents, 1 admin user, 5 documents (3 PDFs served from `/files`, 2 links), 7 document sections, 5 roles and the current board (5 assignments).
 - **Rebuilding:** `yarn db:reset` followed by `yarn db:seed:local` rebuilds it from scratch (verified 2026-12-20).
+- **Next:** the frontend's Cognito sign-in and `/sign-in-link` page (frontend agent), then switch `.env` to `AUTH_PROVIDER=cognito`. Outdated tests need updating before `yarn validate` passes.
 - **Still open:** the initial git commit (step 11), switching the frontend to this API, and the "later" items below.
 
 ## Decisions
@@ -21,7 +22,9 @@ This first version sets up the foundation: the PostgreSQL database, the Prisma m
 | ORM | Prisma 7.10.1 (latest stable; npm's `latest` tag points to an 8.0 release candidate) with the `pg` driver adapter. Config lives in `prisma7.config.ts`. |
 | Schema changes | **No migrations for now.** One schema, synced with `prisma db push`. The database is dropped and recreated freely until there is real data. |
 | Seed data | Real data from the user's directory and documents (2026-12-20): `local-seeds/seed.json`, git-ignored, loaded by `scripts/seed.ts` (`yarn db:seed:local`). `seeds/` (committed) is reserved for randomized data later. Don't invent or "fix" data. |
-| Authentication | A separate module (`src/auth/`) in the same app. Sign-in will eventually be handled outside the app by Amazon Cognito (OIDC), with Bearer tokens (exploring; see "Deployment & auth direction"). |
+| Authentication | A separate module (`src/auth/`) in the same app. Amazon Cognito (us-east-1) with Google sign-in and email invites, invite-only (the `users` table is the allow list), Bearer access tokens. Decided 2026-12-20; plan in [`authentication.md`](authentication.md). |
+| Authorization | Admins only for every mutation. Everyone signed in sees shared data; ledger, balances and unit/person documents only for their own units. 30-minute sign-in links sign someone in as a guest (not an admin) who can view everything. Decided 2026-12-20; role-based permissions come later. |
+| Users | One account for now: Juan D Sierra (`juandsierra82@gmail.com`), the only admin. Others are invited later. |
 | Current user | Mocked: a dev-only GraphQL `login` mutation issues a signed JWT for the frontend's mock user; requests send it as a Bearer token. |
 | API scope | Full CRUD for every model |
 | Documents | Metadata + URL. Files are stored on disk in `FILES_DIR` (default `storage/files`, git-ignored) and served at `GET /files/...` to logged-in users. Uploads come later. |
@@ -149,6 +152,14 @@ src/
 17. ✅ Florida statute links: two LINK documents under `florida-condo-statutes`, and document sections (the 7 Chapter 718 sections), copied from the frontend's data.
 18. ✅ Unit tests (Vitest, mocked Prisma): every resolver, the scalars, the error mapping, the balance calculation and the documents batch loader. 160 tests, part of `yarn validate`.
 19. ✅ Board and roles (2026-12-20): `roles` and `person_roles` tables with service dates, the `board` query, and the current board seeded. Plan and decisions: [`board-and-roles.md`](board-and-roles.md). Minutes are planned there, not built.
+20. ✅ Authentication and permissions (API side). Plan: [`authentication.md`](authentication.md).
+    - ✅ AWS CLI (`rpv` profile) and Cognito user pool, sign-in domain and app client (manual steps: [`AWS-Cognito-Management.md`](../AWS-Cognito-Management.md)).
+    - ✅ Permissions: admin-only writes, own-unit reads, `/files` rules; the mock login only accepts emails in `users`.
+    - ✅ 30-minute sign-in links: a non-admin guest who can view everything.
+    - ✅ Google sign-in in Cognito.
+    - ✅ Cognito tokens in the API (`AUTH_PROVIDER=cognito`), checked live with a real Google sign-in. No invite flow for now (one user).
+    - ⏳ The frontend switches to Cognito sign-in (its own agent); then `.env` moves to `AUTH_PROVIDER=cognito`.
+21. ✅ Display-friendly resolvers (2026-12-20): the frontend shouldn't need to know the database structure. Added unit counts, `balanceStatus`, `signedAmountCents`, person unit summaries, and full document URLs with `requiresSignIn`. Ids, paths and ordering numbers stay in the schema, marked "Admin/editing field". Inputs accepting unit numbers come with the admin screens.
 
 ## Verification
 - `yarn validate`: the type check, lint and Prettier check all pass.
@@ -161,9 +172,11 @@ src/
   - create a unit, a person, an owner link and a resident link; query `units` and check `isOwner`
   - update, then delete
   - check the error codes: a duplicate unit number returns `CONFLICT`, deleting a missing id returns `NOT_FOUND`, a bad date returns `BAD_USER_INPUT`
-- psql: `\dt` lists the 11 tables, and the README's example queries run.
+- psql: `\dt` lists the 13 tables, and the README's example queries run.
 
 ## Deployment & auth direction (exploring, 2026-12-19)
+The auth part is now decided: see [`authentication.md`](authentication.md). The hosting part below is still open.
+
 Nothing here is decided yet; it records where the discussion landed.
 
 ```

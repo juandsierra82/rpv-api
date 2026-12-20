@@ -6,8 +6,14 @@ import type {
 import { notNull } from '../errors.ts'
 
 export const userQueries: QueryResolvers = {
-  users: (_parent, _args, { prisma }) => prisma.user.findMany({ orderBy: { email: 'asc' } }),
-  user: (_parent, { id }, { prisma }) => prisma.user.findUnique({ where: { id } }),
+  users: (_parent, _args, { prisma, access }) => {
+    access.requireAdmin()
+    return prisma.user.findMany({ orderBy: { email: 'asc' } })
+  },
+  user: (_parent, { id }, { prisma, access }) => {
+    access.requireAdmin()
+    return prisma.user.findUnique({ where: { id } })
+  },
 }
 
 export const userMutations: MutationResolvers = {

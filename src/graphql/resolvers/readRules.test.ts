@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest'
+import { denyAll, expectGraphQLError, mockContext, mockPrisma, run } from '../../test/helpers.ts'
+import { documentQueries } from './documents.ts'
+import { Person } from './people.ts'
+import { transactionQueries } from './transactions.ts'
+import { Unit } from './units.ts'
+import { userQueries } from './users.ts'
+
+// Private data for a caller who may read shared data only (not an admin, not their unit or person).
+const restricted = (prisma: ReturnType<typeof mockPrisma>) =>
+  mockContext(prisma, { access: denyAll() })
+const unit = { id: 'u1' }
+const person = { id: 'p2' }
+
+describe('read rules', () => {
+  it("hide another unit's balance, ledger and documents without failing the list", async () => {
+    const prisma = mockPrisma()
+    const context = restricted(prisma)
+    await expect(run(Unit.balanceCents, unit, {}, context)).resolves.toBeNull()
+    await expect(run(Unit.transactions, unit, {}, context)).resolves.toEqual([])
+    await expect(run(Unit.documents, unit, {}, context)).resolves.toEqual([])
+    expect(prisma.unit.findUnique).not.toHaveBeenCalled()
+    expect(context.documentsByResource).not.toHaveBeenCalled()
+    expect(context.access.canReadUnit).toHaveBeenCalledWith('u1')
+  })
+
+  it("hide another person's account and documents", async () => {
+    const prisma = mockPrisma()
+    const context = restricted(prisma)
+    await expect(run(Person.user, person, {}, context)).resolves.toBeNull()
+    await expect(run(Person.documents, person, {}, context)).resolves.toEqual([])
+    expect(prisma.user.findUnique).not.toHaveBeenCalled()
+    expect(context.access.canReadPerson).toHaveBeenCalledWith('p2')
+  })
+
+  it("make another unit's ledger entry FORBIDDEN; a missing one is still null", async () => {
+    const prisma = mockPrisma()
+    prisma.unitTransaction.findUnique.mockResolvedValueOnce({ id: 't1', unitId: 'u1' })
+    await expectGraphQLError(
+      run(transactionQueries.unitTransaction, {}, { id: 't1' }, restricted(prisma)),
+      'FORBIDDEN',
+    )
+    prisma.unitTransaction.findUnique.mockResolvedValueOnce(null)
+    await expect(
+      run(transactionQueries.unitTransaction, {}, { id: 'none' }, restricted(prisma)),
+    ).resolves.toBeNull()
+  })
+
+  it.each([
+    ['UNIT', 'canReadUnit'],
+    ['PERSON', 'canReadPerson'],
+  ] as const)("make a %s's document FORBIDDEN", async (resourceType, check) => {
+    const prisma = mockPrisma()
+    prisma.document.findUnique.mockResolvedValue({ id: 'd1', resourceType, resourceId: 'r1' })
+    const context = restricted(prisma)
+    await expectGraphQLError(run(documentQueries.document, {}, { id: 'd1' }, context), 'FORBIDDEN')
+    expect(context.access[check]).toHaveBeenCalledWith('r1')
+  })
+
+  it('leave generic documents open', async () => {
+    const prisma = mockPrisma()
+    const generic = { id: 'd1', resourceType: null, resourceId: null }
+    prisma.document.findUnique.mockResolvedValue(generic)
+    await expect(run(documentQueries.document, {}, { id: 'd1' }, restricted(prisma))).resolves.toBe(
+      generic,
+    )
+  })
+
+  it('make users and user admin-only', async () => {
+    const prisma = mockPrisma()
+    await expectGraphQLError(run(userQueries.users, {}, {}, restricted(prisma)), 'FORBIDDEN')
+    await expectGraphQLError(
+      run(userQueries.user, {}, { id: 'x' }, restricted(prisma)),
+      'FORBIDDEN',
+    )
+    expect(prisma.user.findMany).not.toHaveBeenCalled()
+  })
+})

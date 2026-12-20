@@ -11,7 +11,7 @@ GraphQL API for the Royal Palm Villas Condominiums website ([`rpv-frontend`](../
 | `GET /auth/me` | The current user for the Bearer token sent; 401 without a valid one (see section 9). |
 | `GET /files/...` | Document files (e.g. `/files/bylaws/rpv-rules-and-regulations.pdf`) from `FILES_DIR`; 401 without a valid Bearer token. |
 
-Plans and decisions are in [`intents/`](intents): the first version in [`intents/initial-mvp.md`](intents/initial-mvp.md), the board and roles in [`intents/board-and-roles.md`](intents/board-and-roles.md).
+Plans and decisions are in [`intents/`](intents): the first version in [`intents/initial-mvp.md`](intents/initial-mvp.md), the board and roles in [`intents/board-and-roles.md`](intents/board-and-roles.md), authentication in [`intents/authentication.md`](intents/authentication.md). Setting up and managing sign-in (AWS Cognito) by hand: [`AWS-Cognito-Management.md`](AWS-Cognito-Management.md).
 
 ---
 
@@ -65,6 +65,12 @@ cp .env.example .env  # then edit if your database settings differ
 | `NODE_ENV` | `development` | `production` turns off introspection/Sandbox and hides internal error details. The server refuses to start in production until a real auth provider exists. |
 | `MOCK_AUTH_SECRET` | (none, required) | Signs mock login tokens. At least 32 characters; generate with `openssl rand -base64 48` |
 | `MOCK_TOKEN_TTL_SECONDS` | `3600` | Mock token lifetime. Set it low (e.g. `30`) to test expired tokens |
+| `SIGN_IN_LINK_SECRET` | (none, required) | Signs sign-in link sessions (section 9). At least 32 characters; generate with `openssl rand -base64 48` |
+| `AUTH_PROVIDER` | `mock` | `mock`: `login(email)` without a password (local only). `cognito`: real sign-in, the API accepts Cognito access tokens (section 9) |
+| `API_URL` | `http://localhost:<PORT>` | This API's public address. Stored files (`/files/...`) are returned as full URLs on it (`Document.url`). Set it in production |
+| `FRONTEND_URL` | `http://localhost:5173` | The website's address; sign-in links open `<FRONTEND_URL>/sign-in-link#token=…` |
+| `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `COGNITO_DOMAIN` | (none) | Cognito settings, required with `AUTH_PROVIDER=cognito`. Not secrets. See [`AWS-Cognito-Management.md`](AWS-Cognito-Management.md) |
+| `AWS_PROFILE`, `AWS_REGION` | (none) | Only for the `aws` CLI. The API itself needs no AWS credentials |
 | `LOG_DB_QUERIES` | `true` | Log every SQL query Prisma runs (see section 5). `false` hides them |
 | `FILES_DIR` | `storage/files` | Folder served at `/files/...` (git-ignored). The seed copies document files here |
 
@@ -145,7 +151,7 @@ API=http://localhost:4000/graphql
 
 ### Log in first
 
-Everything except `login`, `announcements` and `announcement` needs a token, sent as `Authorization: Bearer <token>`.
+Everything except `login`, `redeemSignInLink`, `announcements` and `announcement` needs a token, sent as `Authorization: Bearer <token>`.
 Without one, the API answers `401` with error code `UNAUTHENTICATED`.
 
 ```bash
@@ -153,7 +159,7 @@ TOKEN=$(curl -s $API -H 'Content-Type: application/json' \
   -d '{ "query": "mutation { login(email: \"you@example.com\") { token } }" }' | jq -r .data.login.token)
 ```
 
-In local development any email logs in as the mock user. The token expires after `MOCK_TOKEN_TTL_SECONDS` (1 hour by default); log in again to get a new one.
+In local development, any email in the `users` table logs in without a password (other emails get `UNAUTHENTICATED`). Only admins can make changes (section 9). The token expires after `MOCK_TOKEN_TTL_SECONDS` (1 hour by default); log in again to get a new one.
 To log out, just discard the token.
 
 ### Read
@@ -166,7 +172,7 @@ curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKE
 # All units with their owners, tenants and everyone living there.
 # Owners and residents carry the person's name, email and phone directly (no need to go through person).
 curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
-  "query": "{ units { number floor owners { name email phone isResident } tenants { name email phone } residents { name type isOwner } balanceCents } }"
+  "query": "{ units { number floor ownerCount residentCount tenantCount owners { name email phone isResident } tenants { name email phone } balanceCents balanceStatus } }"
 }' | jq
 
 # One unit by number
@@ -287,7 +293,7 @@ Deleting a unit or person also deletes their ownership and residence records. De
 
 | Model | Queries | Mutations |
 |---|---|---|
-| Auth | `me` | `login` |
+| Auth | `me`, `signInLinks` | `login` (mock only), `createSignInLink`, `redeemSignInLink`, `revokeSignInLink` |
 | User | `users`, `user(id)` | `createUser`, `updateUser`, `deleteUser` |
 | Person | `people`, `person(id)` | `createPerson`, `updatePerson`, `deletePerson` |
 | Unit | `units(floor)`, `unit(number)` | `createUnit`, `updateUnit`, `deleteUnit` |
@@ -306,7 +312,8 @@ Errors come back in `errors[].extensions.code`:
 
 | Code | When |
 |---|---|
-| `UNAUTHENTICATED` (HTTP 401) | No token, an invalid token, or an expired one. The whole request is rejected |
+| `UNAUTHENTICATED` (HTTP 401) | No token, an invalid token, or an expired one; logging in with an email that has no account; a Cognito sign-in whose email isn't in `users`; a sign-in link that's wrong, used, revoked or expired. The whole request is rejected |
+| `FORBIDDEN` (HTTP 403) | A mutation by anyone but an admin account; `users` / `user` for anyone who can't see everything; `signInLinks` for non-admins; `login` with `AUTH_PROVIDER=cognito`; `unitTransaction(id)` or a unit's or person's `document(id)` that isn't yours (section 9) |
 | `BAD_USER_INPUT` | An invalid value passed in `variables` (e.g. date `2027-02-30`), an id that isn't a UUID, a referenced unit or person that doesn't exist, `null` for a required field, an amount of 0 or less, a ledger entry that applies to itself or to another unit's entry, an unknown role code, a board role for someone who owns no unit, or `serviceEnd` before `serviceStart` |
 | `GRAPHQL_VALIDATION_FAILED` | The same kind of invalid value written straight into the query text instead of passed as a variable |
 | `NOT_FOUND` | Update or delete of a record that doesn't exist |
@@ -399,34 +406,78 @@ Every table has a UUID `id`, `created_at` and `updated_at`. A resident's `isOwne
   - Order: President first (role `sortOrder`), then by name.
   - `board(asOf: "2026-01-01")` shows the board on another day; `boardMember(id)` returns one seat.
 
-## 9. Authentication
+## 9. Authentication and permissions
 
-The API uses Bearer tokens. Until Cognito is connected, the API issues its own mock tokens.
+The API takes Bearer tokens from one of two sign-in providers, chosen with `AUTH_PROVIDER`:
+- **`mock`** (local development, the default): `login(email)` signs in any email in the `users` table, without a password. The token is a JWT signed with `MOCK_AUTH_SECRET` that expires after `MOCK_TOKEN_TTL_SECONDS`. The server refuses the mock in production.
+- **`cognito`** (real sign-in): people sign in on Cognito's own pages, with Google or email + password. The frontend sends Cognito's **access token**. Passwords never reach this API.
+  - **Only invited emails:** the first time a Cognito identity is seen, the API asks Cognito for its verified email and links it to the `users` row with that email (`user_identities`). Emails that aren't in `users` get `UNAUTHENTICATED`.
+  - **Mock login off:** `login` is `FORBIDDEN` in this mode.
+  - Plan and decisions: [`intents/authentication.md`](intents/authentication.md). AWS setup: [`AWS-Cognito-Management.md`](AWS-Cognito-Management.md).
 
-**Flow for a client (e.g. the frontend):**
-1. `mutation { login(email: "...") { token expiresAt user { id name email isAdmin } } }`
-2. Send `Authorization: Bearer <token>` on every request.
-3. On `UNAUTHENTICATED` (expired or invalid token), treat the user as logged out.
-4. Log out by discarding the token. The API keeps no session.
+**Users for now:** one, Juan D Sierra (`juandsierra82@gmail.com`), the only admin. The user is re-read on every request, so deleting a user or removing `isAdmin` takes effect at once.
 
-**The mock:** any email logs in as the same test user. It isn't a row in the `users` table.
-
-```json
-{ "id": "mock-user", "name": "Juan D Sierra", "email": "baolwen@gmail.com", "isAdmin": true }
+**A Cognito token for curl:**
+```bash
+TOKEN=$(yarn -s auth:token --google)   # opens Google sign-in; leave out --google to choose on Cognito's page
 ```
+The script prints a link. Sign in in the browser, and the token is printed to the terminal (it lasts 15 minutes). The API must run with `AUTH_PROVIDER=cognito` to accept it.
 
-The token is a JWT signed with `MOCK_AUTH_SECRET` (HS256) that expires after `MOCK_TOKEN_TTL_SECONDS`.
+**Who can do what:**
 
-**What's protected:** every query and mutation except `login`, `announcements` and `announcement` (the home page shows announcements to logged-out visitors). Schema introspection also stays open so Apollo Sandbox works. `isAdmin` is reported but not checked yet.
+| | Not signed in | Signed in | Admin | Sign-in link guest |
+|---|---|---|---|---|
+| `announcements`, `announcement` | yes | yes | yes | yes |
+| Shared data: units, owners, residents, people (name, email, phone), board, roles, generic documents | no | yes | yes | yes |
+| A unit's `balanceCents`, `transactions`, `documents`; `unitTransaction(id)` | no | only units they own or live in | yes | yes |
+| A person's `documents` and `user` account | no | only their own | yes | yes |
+| `users`, `user(id)` | no | no | yes | yes |
+| Any mutation (creating, changing, deleting) | no | no | yes | no |
+| `signInLinks`, `createSignInLink`, `revokeSignInLink` | no | no | yes | no |
+
+- **Writes:** one check in [`src/graphql/authPlugin.ts`](src/graphql/authPlugin.ts) rejects every mutation from anyone but an admin (`FORBIDDEN`) before any resolver runs. Only `login` and `redeemSignInLink` are open, and new mutations are covered automatically.
+- **Reads:** [`src/graphql/access.ts`](src/graphql/access.ts) decides per request. Lists don't fail on private fields: someone else's unit shows `balanceCents: null` and empty `transactions` / `documents`. Fetching one private record directly (`unitTransaction(id)`, `document(id)`) is `FORBIDDEN`.
+- **"Own units"** are the units the user's person owns (`unit_owners`) or lives in (`unit_residents`). A user without a person sees shared data only.
+- **Files:** `/files/...` needs a token. A unit's or person's file follows the same rule (403 otherwise), see [`src/fileAccess.ts`](src/fileAccess.ts).
+- **Role-based permissions** (e.g. the treasurer editing the ledger) come later.
+
+**Sign-in links:** sign someone in for 30 minutes as a **guest**: not an admin, sees the whole site and its files, can't change anything. Works with either provider.
+1. An admin creates a link. The `url` is shown only once; send it to the person yourself (the API doesn't send email).
+   ```bash
+   curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
+     "query": "mutation { createSignInLink(input: { recipientEmail: \"guest@example.com\", note: \"audit\" }) { url link { id expiresAt } } }"
+   }' | jq
+   # url: http://localhost:5173/sign-in-link#token=…
+   ```
+2. The frontend's `/sign-in-link` page reads the token from the URL fragment (`#token=…`, which browsers never send to servers) and calls `mutation { redeemSignInLink(token: "…") { token expiresAt } }`. The returned token is used as `Bearer`. `me` then shows `name: "Guest"`, `isAdmin: false`, `readsEverything: true`, `signedInWithLink: true`.
+- **Rules:** a link works once, and everything ends 30 minutes after it was created. `revokeSignInLink(id)` ends it, and any session from it, immediately. `signInLinks` lists recent links.
+- **Safety:** only a SHA-256 hash of the link's token is stored, and tokens are never logged. Sessions are JWTs signed with `SIGN_IN_LINK_SECRET` and re-checked against the link on every request. The request log shows them as `user=sign-in-link:<id>`.
+
+**For the frontend:**
+- **Sign-in:** an OIDC library (e.g. `oidc-client-ts`), with:
+  - authority `https://cognito-idp.us-east-1.amazonaws.com/<COGNITO_USER_POOL_ID>`
+  - `client_id` `<COGNITO_CLIENT_ID>`, `redirect_uri` `http://localhost:5173/auth/callback`
+  - scope `openid email profile`, response type `code`
+
+  Send the **access** token as `Bearer`.
+- **Logout:** clear the tokens, then open `https://<COGNITO_DOMAIN>/logout?client_id=<COGNITO_CLIENT_ID>&logout_uri=http%3A%2F%2Flocalhost%3A5173%2F`.
+- **`/sign-in-link` page:** reads `#token=…`, calls `redeemSignInLink`, and stores the returned token until `expiresAt`.
+- **`me`:** has `isAdmin`, `readsEverything`, `signedInWithLink` and `personId`. Show editing controls only when `isAdmin` is true.
+- **No database knowledge needed:** display pages use only fields without an "Admin/editing field" note in the schema. Lists come sorted. Examples:
+  - `Unit.ownerCount` / `residentCount` / `tenantCount`
+  - `Unit.balanceStatus` (`OWES` / `CREDIT` / `PAID_UP`)
+  - `UnitTransaction.signedAmountCents` (charges +, payments −)
+  - `Person.ownedUnitNumbers` / `residenceUnitNumbers` / `isOwner` / `isTenant`
+  - `Document.url` is always a full URL, and `requiresSignIn` says when it needs the token.
+- **Restricted data:** `Unit.balanceCents` can be `null`, and some lists can be empty. Mutations by non-admins get `FORBIDDEN` (HTTP 403), and `/files/...` can answer 403.
 
 **The module, [`src/auth/`](src/auth):**
-- `authService.ts`: the `AuthService` interface. `authenticate(req)` returns the user for the request's Bearer token, or null. `login(email)` is optional, because only the mock issues its own tokens.
-- `mockAuthService.ts`: the mock implementation (`MOCK_USER`, signing and verifying the JWT).
+- `authService.ts`: the `AuthService` interface (`authenticate(req)`, optional `login(email)`), and `findAuthUser`, which reads a user from `users`.
+- `mockAuthService.ts`: the mock provider.
+- `cognitoAuthService.ts`: the Cognito provider (token check, email lookup, `user_identities`).
+- `signInLinks.ts`: sign-in links, and `withSignInLinks`, which accepts their session tokens alongside the provider's.
 - `middleware.ts`: runs `authenticate` on every request and stores the result in `res.locals.currentUser`, which becomes `currentUser` in the GraphQL context.
 - `router.ts`: `GET /auth/me` (200 with the user, or 401).
-- [`src/graphql/authPlugin.ts`](src/graphql/authPlugin.ts) rejects operations that need a token.
-
-**Switching to Cognito:** write a `CognitoAuthService` whose `authenticate` verifies Cognito's JWT and maps it to a `users` row, with no `login`. Then use it in `src/server.ts`. The `login` mutation then returns `FORBIDDEN`, because the frontend signs in with Cognito directly.
 
 ## 10. Changing the schema
 
@@ -464,6 +515,7 @@ yarn test:watch   # re-run on file changes
 | `yarn db:push` | Sync the database to `prisma/schema.prisma`, then apply `prisma/sql/post-push.sql` |
 | `yarn db:reset` | Drop all tables and data, then recreate them from the schema |
 | `yarn test` / `yarn test:watch` | Run the unit tests (section 11) |
+| `yarn auth:token [--google]` | Sign in on Cognito and print an access token for curl (section 9) |
 | `yarn db:seed:local` / `yarn db:seed <file>` | Load seed data into an empty database (section 4) |
 | `yarn db:psql` | psql on `DATABASE_URL` |
 | `yarn db:studio` | Prisma Studio |
@@ -473,7 +525,8 @@ yarn test:watch   # re-run on file changes
 ## 13. Project structure
 
 ```
-intents/                 plans and decisions (initial-mvp.md, board-and-roles.md)
+AWS-Cognito-Management.md  setting up and managing sign-in (Cognito) by hand
+intents/                 plans and decisions (initial-mvp.md, board-and-roles.md, authentication.md)
 prisma/
   schema.prisma          database models (single schema, no migrations yet)
 prisma7.config.ts        Prisma CLI config (loads .env)
@@ -481,6 +534,7 @@ codegen.ts               GraphQL Code Generator config
 vitest.config.ts         test runner config
 scripts/psql.ts          `yarn db:psql`
 scripts/seed.ts          `yarn db:seed` (section 4)
+scripts/cognito-token.ts `yarn auth:token`: a Cognito access token for curl (section 9)
 seeds/                   committed sample seed data (empty for now)
 local-seeds/             real seed data (git-ignored)
 data-assets/             real source files: directory, PDFs (git-ignored)
@@ -490,7 +544,8 @@ src/
   app.ts                 Express app: CORS, JSON, auth, /health, /auth, /files, /graphql
   config/env.ts          reads and checks environment variables
   db/prisma.ts           Prisma client (pg driver adapter)
-  auth/                  authentication module (see section 9)
+  auth/                  authentication: mock and Cognito providers, sign-in links (see section 9)
+  fileAccess.ts          read rules for /files
   logging/requestLogger.ts  request log lines and request ids (see section 5)
   ledger/balance.ts      unit balance calculation
   test/helpers.ts        test helpers: mock Prisma client, context, run()
@@ -501,7 +556,8 @@ src/
     schema.ts            builds the executable schema
     context.ts           per-request context type
     errors.ts            error formatting (Prisma error → GraphQL error codes)
-    authPlugin.ts        rejects operations that need a token
+    authPlugin.ts        rejects operations that need a token, and mutations by non-admins
+    access.ts            read rules: who can see which unit's or person's private data
     loggingPlugin.ts     adds the operation and its result to the request log
     documentsByResource.ts  batches Unit.documents / Person.documents lookups
     resolvers/           one file per area + custom Date/DateTime scalars

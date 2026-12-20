@@ -1,3 +1,6 @@
+# Display pages need only the fields without an "Admin/editing field" note. Those notes mark
+# ids, paths and ordering numbers kept for admin screens; lists already come sorted.
+
 """
 Calendar date in ISO format, e.g. "2027-01-14".
 """
@@ -25,6 +28,16 @@ enum ResidentType {
   OTHER
 }
 
+"Where a unit's balance stands."
+enum BalanceStatus {
+  "The unit owes money (balance above 0)."
+  OWES
+  "The unit has paid more than it was charged (balance below 0)."
+  CREDIT
+  "Nothing owed (balance 0)."
+  PAID_UP
+}
+
 enum TransactionKind {
   "Money owed by the unit."
   CHARGE
@@ -48,13 +61,21 @@ enum PaymentMethod {
 
 """
 The user making the request, as reported by the auth service.
-Until OAuth is connected this is always the mock user.
+Someone signed in with a sign-in link appears as "Guest" with signedInWithLink true.
 """
 type CurrentUser {
   id: ID!
   name: String!
+  "Empty for a sign-in link guest without a recipient email."
   email: String!
+  "Admins can change data and see everything."
   isAdmin: Boolean!
+  "True when this user can see everything: admins and sign-in link guests."
+  readsEverything: Boolean!
+  "True for a sign-in link session: a guest (not an admin) who can view everything but change nothing, until the link expires."
+  signedInWithLink: Boolean!
+  "The person this account belongs to, if any; their units decide which private data they can see."
+  personId: ID
 }
 
 type User {
@@ -74,13 +95,22 @@ type Person {
   email: String
   phone: String
   photoUrl: String
+  "The person's login account. Null unless you're an admin or it's your own."
   user: User
   ownerships: [UnitOwner!]!
   residences: [UnitResident!]!
-  "Documents that belong to this person, ordered by path."
+  "Documents that belong to this person, ordered by path. Empty unless you're an admin or it's you."
   documents: [Document!]!
   "True when the person owns at least one unit (HOA membership comes from ownership)."
   isMember: Boolean!
+  "True when the person owns at least one unit."
+  isOwner: Boolean!
+  "True when the person lives in at least one unit as a tenant."
+  isTenant: Boolean!
+  "Numbers of the units the person owns, sorted, e.g. [\"203\", \"304\"]."
+  ownedUnitNumbers: [String!]!
+  "Numbers of the units the person lives in (as owner, tenant or other), sorted."
+  residenceUnitNumbers: [String!]!
   "The person's roles, by role order. By default only those they serve in now; current: false includes past and future terms."
   roles(current: Boolean = true): [RoleAssignment!]!
   createdAt: DateTime!
@@ -96,11 +126,19 @@ type Unit {
   residents: [UnitResident!]!
   "Residents whose type is TENANT."
   tenants: [UnitResident!]!
-  "Charges minus payments, in cents. Positive means the unit owes money."
-  balanceCents: Int!
-  "Ledger entries, newest first. Optionally only one year's, or only those tied to one person."
+  "How many owners the unit has (without loading them)."
+  ownerCount: Int!
+  "How many people live in the unit: owners, tenants and others."
+  residentCount: Int!
+  "How many residents are tenants."
+  tenantCount: Int!
+  "Charges minus payments, in cents. Positive means the unit owes money. Null unless you're an admin or own or live in this unit."
+  balanceCents: Int
+  "Whether the unit owes money, has a credit, or is paid up. Null when balanceCents is null."
+  balanceStatus: BalanceStatus
+  "Ledger entries, newest first. Optionally only one year's, or only those tied to one person. Empty unless you're an admin or own or live in this unit."
   transactions(year: Int, personId: ID): [UnitTransaction!]!
-  "Documents that belong to this unit, ordered by path."
+  "Documents that belong to this unit, ordered by path. Empty unless you're an admin or own or live in this unit."
   documents: [Document!]!
   createdAt: DateTime!
   updatedAt: DateTime!
@@ -115,6 +153,7 @@ type UnitOwner {
   email: String
   phone: String
   photoUrl: String
+  "Admin/editing field; display pages use unitNumber."
   unitId: ID!
   unitNumber: String!
   ownerSince: Date
@@ -133,6 +172,7 @@ type UnitResident {
   email: String
   phone: String
   photoUrl: String
+  "Admin/editing field; display pages use unitNumber."
   unitId: ID!
   unitNumber: String!
   residentSince: Date
@@ -151,6 +191,8 @@ type UnitTransaction {
   category: TransactionCategory
   "Always positive; kind says whether it adds to or reduces the balance."
   amountCents: Int!
+  "The amount as it counts toward the balance: positive for a charge, negative for a payment."
+  signedAmountCents: Int!
   "When the charge was posted or the payment received."
   date: Date!
   "Charges only."
@@ -185,8 +227,9 @@ type Role {
   description: String!
   "Board roles require the holder to own a unit, and appear in the board query."
   isBoard: Boolean!
-  "Most people who can serve at the same time; null means no limit."
+  "Admin/editing field. Most people who can serve at the same time; null means no limit."
   maxHolders: Int
+  "Admin/editing field. Lists already come in this order."
   sortOrder: Int!
   "The people in this role, ordered by name. By default only those serving now."
   holders(current: Boolean = true): [RoleAssignment!]!
@@ -254,17 +297,22 @@ type Announcement {
 
 type Document {
   id: ID!
-  "Slug path the document is filed under, e.g. \"bylaws/amendments\". Many documents share a path."
+  "Admin/editing field. Slug path the document is filed under, e.g. \"bylaws/amendments\". Many documents share a path. Display pages use documentFolders or folderName instead."
   namespacePrefix: String!
   "Display name of the path's last segment, e.g. \"sublease-templates\" → \"Sublease Templates\"."
   folderName: String!
   kind: DocumentKind!
   title: String!
   description: String
+  "Full URL to open: the stored file (served by this API) or the external link."
   url: String!
+  "True when url needs the Bearer token (files stored by this API). False for external links."
+  requiresSignIn: Boolean!
+  "Admin/editing field. Lists already come in this order."
   sortOrder: Int!
-  "The unit or person the document belongs to. Both null for a generic document."
+  "Admin/editing field. The unit or person the document belongs to. Both null for a generic document. Display pages use unit / person."
   resourceType: DocumentResourceType
+  "Admin/editing field."
   resourceId: ID
   "Set when resourceType is UNIT."
   unit: Unit
@@ -279,11 +327,13 @@ type Document {
 "A link to part of a document, e.g. \"§ 718.111\" – \"The association\"."
 type DocumentSection {
   id: ID!
+  "Admin/editing field."
   documentId: ID!
   "Short reference shown before the title, e.g. \"§ 718.111\"."
   label: String!
   title: String!
   url: String!
+  "Admin/editing field. Sections already come in this order."
   sortOrder: Int!
 }
 
@@ -299,8 +349,12 @@ type DocumentFolder {
 type Query {
   "The user making the request. Requires a valid Bearer token."
   me: CurrentUser
+  "Admin accounts only. Sign-in links, newest first."
+  signInLinks: [SignInLink!]!
 
+  "Admins only (FORBIDDEN otherwise)."
   users: [User!]!
+  "Admins only (FORBIDDEN otherwise)."
   user(id: ID!): User
 
   people: [Person!]!
@@ -310,6 +364,7 @@ type Query {
   units(floor: Int): [Unit!]!
   unit(number: String!): Unit
 
+  "FORBIDDEN unless you're an admin or own or live in the entry's unit."
   unitTransaction(id: ID!): UnitTransaction
 
   "All roles, in sortOrder."
@@ -326,7 +381,7 @@ type Query {
 
   "Generic documents (no unit or person). With namespacePrefix, only those at that path or below it."
   documents(namespacePrefix: String): [Document!]!
-  "Any document, generic or not."
+  "Any document, generic or not. A unit's or person's document is FORBIDDEN unless you're an admin, or it's your unit or yourself."
   document(id: ID!): Document
   "Generic documents grouped by path, paths in alphabetical order. With namespacePrefix, only that path and below."
   documentFolders(namespacePrefix: String): [DocumentFolder!]!
@@ -519,6 +574,43 @@ input UpdateDocumentInput {
   resourceId: ID
 }
 
+"A sign-in link, as admins see it in signInLinks. The link itself is shown only once, when created."
+type SignInLink {
+  id: ID!
+  "Who the link was made for, if given."
+  recipientEmail: String
+  note: String
+  "The admin who created it; null if that user was deleted."
+  createdBy: User
+  createdAt: DateTime!
+  "The link and any session opened from it stop working at this time (30 minutes after creation)."
+  expiresAt: DateTime!
+  "When the link was opened; a link can be opened once."
+  usedAt: DateTime
+  revokedAt: DateTime
+  "Not revoked and not expired."
+  isActive: Boolean!
+}
+
+type CreatedSignInLink {
+  "Send this to the person. It is shown only now; it can't be retrieved later."
+  url: String!
+  link: SignInLink!
+}
+
+"Returned when a sign-in link is opened."
+type SignInLinkSession {
+  "Send it on every request as: Authorization: Bearer <token>"
+  token: String!
+  expiresAt: DateTime!
+}
+
+input CreateSignInLinkInput {
+  "Who it's for (only recorded, the API doesn't send the email)."
+  recipientEmail: String
+  note: String
+}
+
 type LoginPayload {
   "Send it on every request as: Authorization: Bearer <token>"
   token: String!
@@ -528,10 +620,18 @@ type LoginPayload {
 
 type Mutation {
   """
-  Development only: any email logs in as the mock user. Not available once Cognito is
-  connected, because the frontend will get its token from Cognito directly.
+  Development only (AUTH_PROVIDER=mock): logs in as the account with this email in the users
+  table, without a password (UNAUTHENTICATED for other emails). With AUTH_PROVIDER=cognito it is
+  FORBIDDEN: the frontend signs in on Cognito's pages and sends Cognito's access token.
   """
   login(email: String!): LoginPayload!
+
+  "Admin accounts only. Creates a sign-in link: whoever opens it is signed in as a guest (not an admin) who can view the whole site, but change nothing, for 30 minutes."
+  createSignInLink(input: CreateSignInLinkInput!): CreatedSignInLink!
+  "Public. Opens a sign-in link (once) and returns a session token. UNAUTHENTICATED if the link is wrong, used, revoked or expired."
+  redeemSignInLink(token: String!): SignInLinkSession!
+  "Admin accounts only. Ends the link and any session opened from it, immediately."
+  revokeSignInLink(id: ID!): SignInLink!
 
   createUser(input: CreateUserInput!): User!
   updateUser(id: ID!, input: UpdateUserInput!): User!

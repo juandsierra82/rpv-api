@@ -1,10 +1,11 @@
+import { signedAmountCents } from '../../ledger/balance.ts'
 import type { PrismaClient } from '../../generated/prisma/client.ts'
 import type {
   MutationResolvers,
   QueryResolvers,
   UnitTransactionResolvers,
 } from '../generated/resolvers-types.ts'
-import { badUserInput, notNull } from '../errors.ts'
+import { badUserInput, forbidden, notNull } from '../errors.ts'
 
 function checkAmount(amountCents: number | null | undefined): void {
   if (amountCents != null && amountCents <= 0) {
@@ -31,8 +32,13 @@ async function checkAppliesTo(
 }
 
 export const transactionQueries: QueryResolvers = {
-  unitTransaction: (_parent, { id }, { prisma }) =>
-    prisma.unitTransaction.findUnique({ where: { id } }),
+  unitTransaction: async (_parent, { id }, { prisma, access }) => {
+    const entry = await prisma.unitTransaction.findUnique({ where: { id } })
+    if (entry && !(await access.canReadUnit(entry.unitId))) {
+      throw forbidden("You can only see your own unit's ledger.")
+    }
+    return entry
+  },
 }
 
 export const transactionMutations: MutationResolvers = {
@@ -63,6 +69,7 @@ export const transactionMutations: MutationResolvers = {
 }
 
 export const UnitTransaction: UnitTransactionResolvers = {
+  signedAmountCents: (entry) => signedAmountCents(entry),
   unit: (entry, _args, { prisma }) =>
     prisma.unit.findUniqueOrThrow({ where: { id: entry.unitId } }),
   person: (entry, _args, { prisma }) =>

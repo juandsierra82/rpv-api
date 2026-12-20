@@ -1,5 +1,5 @@
 import type { Resolvers } from '../generated/resolvers-types.ts'
-import { authMutations, authQueries } from './auth.ts'
+import { CurrentUser, SignInLink, authMutations, authQueries } from './auth.ts'
 import { announcementMutations, announcementQueries } from './announcements.ts'
 import { Document, documentMutations, documentQueries } from './documents.ts'
 import { Person, personMutations, personQueries } from './people.ts'
@@ -44,4 +44,6 @@ export const resolvers: Resolvers = {
   Role,
   RoleAssignment,
   BoardMember,
+  CurrentUser,
+  SignInLink,
 }

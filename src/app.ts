@@ -4,10 +4,13 @@ import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHt
 import { expressMiddleware } from '@as-integrations/express5'
 import cors from 'cors'
 import express, { type ErrorRequestHandler } from 'express'
+import type { SignInLinkService } from './auth/signInLinks.ts'
 import type { AuthService } from './auth/authService.ts'
 import { authenticate, requireUser } from './auth/middleware.ts'
+import { fileAccess } from './fileAccess.ts'
 import { createAuthRouter } from './auth/router.ts'
 import type { PrismaClient } from './generated/prisma/client.ts'
+import { createAccess } from './graphql/access.ts'
 import type { GraphQLContext } from './graphql/context.ts'
 import { authPlugin } from './graphql/authPlugin.ts'
 import { createDocumentsByResource } from './graphql/documentsByResource.ts'
@@ -19,8 +22,10 @@ import { logError, requestLogger } from './logging/requestLogger.ts'
 export interface AppOptions {
   prisma: PrismaClient
   authService: AuthService
+  signInLinks: SignInLinkService
   corsOrigins: string[]
   filesDir: string
+  apiUrl: string
   isProduction: boolean
 }
 
@@ -34,8 +39,10 @@ export interface AppOptions {
 export async function createApp({
   prisma,
   authService,
+  signInLinks,
   corsOrigins,
   filesDir,
+  apiUrl,
   isProduction,
 }: AppOptions) {
   const app = express()
@@ -70,6 +77,7 @@ export async function createApp({
   app.use(
     '/files',
     requireUser,
+    fileAccess(prisma),
     express.static(filesDir, { index: false, dotfiles: 'deny', fallthrough: true }),
   )
 
@@ -81,7 +89,10 @@ export async function createApp({
           prisma,
           currentUser: res.locals.currentUser,
           authService,
+          signInLinks,
+          access: createAccess(prisma, res.locals.currentUser),
           requestLog: res.locals.requestLog,
+          apiUrl,
           documentsByResource: createDocumentsByResource(prisma),
         }),
     }),

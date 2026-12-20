@@ -7,7 +7,7 @@ import type {
   RoleAssignmentResolvers,
   RoleResolvers,
 } from '../generated/resolvers-types.ts'
-import { personFields } from './personFields.ts'
+import { ownedUnitNumbers, personFields } from './personFields.ts'
 
 interface ServicePeriod {
   serviceStart: Date | null
@@ -78,14 +78,6 @@ async function checkAssignment(
 
 export const roleOf = (assignment: { roleId: string }, prisma: PrismaClient) =>
   prisma.role.findUniqueOrThrow({ where: { id: assignment.roleId } })
-
-/** Numbers of the units a person owns, sorted. Prisma batches these lookups across a list. */
-export async function ownedUnitNumbers(personId: string, prisma: PrismaClient): Promise<string[]> {
-  const ownerships = await prisma.person
-    .findUnique({ where: { id: personId } })
-    .ownerships({ select: { unit: { select: { number: true } } } })
-  return (ownerships ?? []).map((ownership) => ownership.unit.number).sort()
-}
 
 export const roleQueries: QueryResolvers = {
   roles: (_parent, _args, { prisma }) =>

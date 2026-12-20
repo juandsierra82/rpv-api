@@ -1,7 +1,9 @@
 import type { GraphQLResolveInfo } from 'graphql'
 import { expect, vi, type Mock } from 'vitest'
 import type { PrismaClient } from '../generated/prisma/client.ts'
+import type { Access } from '../graphql/access.ts'
 import type { GraphQLContext } from '../graphql/context.ts'
+import { forbidden } from '../graphql/errors.ts'
 
 const methods = [
   'findMany',
@@ -32,6 +34,8 @@ export function mockPrisma() {
     announcement: mockModel(),
     document: mockModel(),
     documentSection: mockModel(),
+    signInLink: { ...mockModel(), updateMany: vi.fn() },
+    userIdentity: { ...mockModel(), upsert: vi.fn() },
     role: mockModel(),
     personRole: mockModel(),
     $transaction: vi.fn(),
@@ -51,6 +55,31 @@ export function mockRelation(model: MockModel, relation: string, rows: unknown):
   return load
 }
 
+/** Access that allows every read, like an admin's. Resolver tests use it unless they test the rules. */
+export function allowAll(): Access {
+  return {
+    readsEverything: true,
+    requireAdmin: vi.fn(),
+    requireAdminAccount: vi.fn(),
+    canReadUnit: vi.fn().mockResolvedValue(true),
+    canReadPerson: vi.fn().mockReturnValue(true),
+  }
+}
+
+/** Access that allows only shared data: no private unit or person data, nothing admin-only. */
+export function denyAll(): Access {
+  const deny = () => {
+    throw forbidden()
+  }
+  return {
+    readsEverything: false,
+    requireAdmin: vi.fn(deny),
+    requireAdminAccount: vi.fn(deny),
+    canReadUnit: vi.fn().mockResolvedValue(false),
+    canReadPerson: vi.fn().mockReturnValue(false),
+  }
+}
+
 export function mockContext(
   prisma: MockPrisma,
   overrides: Partial<GraphQLContext> = {},
@@ -59,7 +88,10 @@ export function mockContext(
     prisma: prisma as unknown as PrismaClient,
     currentUser: null,
     authService: { authenticate: vi.fn() },
+    signInLinks: { create: vi.fn(), redeem: vi.fn(), authenticate: vi.fn() },
+    access: allowAll(),
     requestLog: { id: 'test' },
+    apiUrl: 'http://api.test',
     documentsByResource: vi.fn(),
     ...overrides,
   }

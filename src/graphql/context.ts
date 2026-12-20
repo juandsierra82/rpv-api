@@ -1,12 +1,19 @@
+import type { SignInLinkService } from '../auth/signInLinks.ts'
 import type { AuthService, AuthUser } from '../auth/authService.ts'
 import type { PrismaClient } from '../generated/prisma/client.ts'
 import type { RequestLog } from '../logging/requestLogger.ts'
+import type { Access } from './access.ts'
 import type { DocumentsByResource } from './documentsByResource.ts'
 
 export interface GraphQLContext {
   prisma: PrismaClient
   currentUser: AuthUser | null
   authService: AuthService
+  signInLinks: SignInLinkService
+  /** What this request may read; see access.ts. */
+  access: Access
   requestLog: RequestLog
+  /** The API's public address, e.g. http://localhost:4000; turns stored file paths into full URLs. */
+  apiUrl: string
   documentsByResource: DocumentsByResource
 }

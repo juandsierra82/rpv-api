@@ -8,11 +8,20 @@ export const balanceFields = {
 
 export type BalanceEntry = Prisma.UnitTransactionGetPayload<{ select: typeof balanceFields }>
 
+export type BalanceStatus = 'OWES' | 'CREDIT' | 'PAID_UP'
+
+/** How an entry counts toward the balance: charges add, payments subtract. */
+export function signedAmountCents(entry: BalanceEntry): number {
+  return entry.kind === 'CHARGE' ? entry.amountCents : -entry.amountCents
+}
+
 /** Charges minus payments, in cents. Positive means the unit owes money. */
 export function calculateBalanceCents(entries: BalanceEntry[]): number {
-  return entries.reduce(
-    (balance, entry) =>
-      entry.kind === 'CHARGE' ? balance + entry.amountCents : balance - entry.amountCents,
-    0,
-  )
+  return entries.reduce((balance, entry) => balance + signedAmountCents(entry), 0)
+}
+
+export function balanceStatus(balanceCents: number): BalanceStatus {
+  if (balanceCents > 0) return 'OWES'
+  if (balanceCents < 0) return 'CREDIT'
+  return 'PAID_UP'
 }

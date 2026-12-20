@@ -25,7 +25,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "validate": "yarn typecheck && yarn lint && yarn format:check && yarn test",
-    "postinstall": "prisma generate && graphql-codegen"
+    "postinstall": "prisma generate && graphql-codegen",
+    "auth:token": "node --env-file-if-exists=.env scripts/cognito-token.ts"
   },
   "dependencies": {
     "@apollo/server": "^6.0.1",
@@ -33,6 +34,7 @@
     "@graphql-tools/schema": "^11.0.10",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
+    "aws-jwt-verify": "^5.2.1",
     "cors": "^2.8.6",
     "express": "^5.3.0",
     "graphql": "^17.1.0",

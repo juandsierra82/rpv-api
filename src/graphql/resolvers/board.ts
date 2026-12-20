@@ -1,6 +1,6 @@
 import type { BoardMemberResolvers, QueryResolvers } from '../generated/resolvers-types.ts'
-import { personFields } from './personFields.ts'
-import { currentWhere, ownedUnitNumbers, roleOf } from './roles.ts'
+import { ownedUnitNumbers, personFields } from './personFields.ts'
+import { currentWhere, roleOf } from './roles.ts'
 
 const boardOrder = [{ role: { sortOrder: 'asc' as const } }, { person: { name: 'asc' as const } }]
 

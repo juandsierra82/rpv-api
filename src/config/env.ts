@@ -44,6 +44,14 @@ function bool(name: string, fallback: boolean): boolean {
   return raw === 'true'
 }
 
+function authProvider(): 'mock' | 'cognito' {
+  const raw = process.env.AUTH_PROVIDER ?? 'mock'
+  if (raw !== 'mock' && raw !== 'cognito') {
+    throw new Error(`AUTH_PROVIDER must be "mock" or "cognito", got "${raw}".`)
+  }
+  return raw
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port: port('PORT', 4000),
@@ -55,6 +63,23 @@ export const env = {
     .filter(Boolean),
   mockAuthSecret: process.env.MOCK_AUTH_SECRET,
   mockTokenTtlSeconds: positiveInt('MOCK_TOKEN_TTL_SECONDS', 3600),
+  /** Signs sign-in link sessions (at least 32 characters). */
+  signInLinkSecret: required('SIGN_IN_LINK_SECRET'),
+  /** "mock" (local development: login without a password) or "cognito" (real sign-in). */
+  authProvider: authProvider(),
+  /** Cognito settings; required when AUTH_PROVIDER=cognito. */
+  cognito: {
+    userPoolId: process.env.COGNITO_USER_POOL_ID,
+    clientId: process.env.COGNITO_CLIENT_ID,
+    domain: process.env.COGNITO_DOMAIN,
+  },
+  /** This API's public address; stored file paths (/files/...) are returned as full URLs on it. */
+  apiUrl: (process.env.API_URL ?? `http://localhost:${String(port('PORT', 4000))}`).replace(
+    /\/$/,
+    '',
+  ),
+  /** The website's address, used to build links that open the frontend (e.g. sign-in links). */
+  frontendUrl: process.env.FRONTEND_URL ?? 'http://localhost:5173',
   logDbQueries: bool('LOG_DB_QUERIES', true),
   filesDir: path.resolve(process.env.FILES_DIR ?? 'storage/files'),
 }

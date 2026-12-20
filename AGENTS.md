@@ -59,9 +59,13 @@ Prioritize correctness, simplicity, and consistency with the existing project.
 4. Implement the smallest complete solution.
 5. After changing `src/graphql/schema.graphql`, run `yarn codegen`. After changing `prisma/schema.prisma`, run `yarn db:push`.
 6. Review changes for errors and unnecessary complexity.
-7. Run `yarn validate` (type check, lint, format check) and any relevant manual checks (`yarn dev`, curl).
+7. Run `yarn typecheck`, `yarn lint` and `yarn format:check`, plus any relevant manual checks (`yarn dev`, curl). Not `yarn validate`: it also runs the tests (see Tests).
 8. Fix issues introduced by your changes.
 9. Keep `README.md` in sync when setup, scripts, endpoints, or the schema change.
+
+## Tests
+- Do not write, update, or run tests (`yarn test`, `yarn validate`, Vitest) unless the user explicitly asks for it.
+- If a change will likely break existing tests, mention it in the summary instead of fixing them.
 
 ## Dependencies & Safety
 - Prefer existing dependencies.

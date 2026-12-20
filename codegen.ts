@@ -24,6 +24,8 @@ const config: CodegenConfig = {
           Announcement: '../../generated/prisma/client.ts#Announcement as AnnouncementModel',
           Document: '../../generated/prisma/client.ts#Document as DocumentModel',
           Role: '../../generated/prisma/client.ts#Role as RoleModel',
+          SignInLink: '../../generated/prisma/client.ts#SignInLink as SignInLinkModel',
+          CurrentUser: '../../auth/authService.ts#AuthUser',
           RoleAssignment: '../../generated/prisma/client.ts#PersonRole as PersonRoleModel',
           BoardMember: '../../generated/prisma/client.ts#PersonRole as PersonRoleModel',
           DocumentSection:

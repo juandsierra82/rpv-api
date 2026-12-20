@@ -17,16 +17,18 @@ datasource db {
 /// An account that can sign in. Authentication will come from an external OAuth provider;
 /// for now this only records who the account belongs to.
 model User {
-  id        String   @id @default(uuid()) @db.Uuid
-  email     String   @unique
-  name      String?
+  id          String         @id @default(uuid()) @db.Uuid
+  email       String         @unique
+  name        String?
   /// Administrators manage site content. Not enforced yet.
-  isAdmin   Boolean  @default(false) @map("is_admin")
+  isAdmin     Boolean        @default(false) @map("is_admin")
   /// The resident or owner this account belongs to, if any.
-  personId  String?  @unique @map("person_id") @db.Uuid
-  person    Person?  @relation(fields: [personId], references: [id], onDelete: SetNull)
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  personId    String?        @unique @map("person_id") @db.Uuid
+  person      Person?        @relation(fields: [personId], references: [id], onDelete: SetNull)
+  signInLinks SignInLink[]
+  identities  UserIdentity[]
+  createdAt   DateTime       @default(now()) @map("created_at")
+  updatedAt   DateTime       @updatedAt @map("updated_at")
 
   @@map("users")
 }
@@ -165,6 +167,38 @@ model UnitTransaction {
   @@index([personId])
   @@index([appliesToId])
   @@map("unit_transactions")
+}
+
+/// A sign-in link: whoever opens it is signed in as a guest (not an admin) who can view the whole site,
+/// but change nothing, until expiresAt (30 minutes). Only a SHA-256 hash of the token is stored; it opens once.
+model SignInLink {
+  id             String    @id @default(uuid()) @db.Uuid
+  tokenHash      String    @unique @map("token_hash")
+  /// The admin who created the link; cleared if that user is deleted.
+  createdById    String?   @map("created_by_id") @db.Uuid
+  createdBy      User?     @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  recipientEmail String?   @map("recipient_email")
+  note           String?
+  expiresAt      DateTime  @map("expires_at")
+  usedAt         DateTime? @map("used_at")
+  revokedAt      DateTime? @map("revoked_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("sign_in_links")
+}
+
+/// A Cognito identity (Google or email + password) linked to a users row, found by verified email on first sign-in.
+model UserIdentity {
+  id        String   @id @default(uuid()) @db.Uuid
+  /// Cognito's `sub` claim for this identity.
+  sub       String   @unique
+  userId    String   @map("user_id") @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@map("user_identities")
 }
 
 /// A position people can hold, e.g. board president or building supervisor. New roles are rows, not schema changes.

@@ -1,18 +1,19 @@
 import { jwtVerify, SignJWT } from 'jose'
-import { readBearerToken, type AuthService, type AuthUser } from './authService.ts'
-
-export const MOCK_USER: AuthUser = {
-  id: 'mock-user',
-  name: 'Juan D Sierra',
-  email: 'baolwen@gmail.com',
-  isAdmin: true,
-}
+import type { PrismaClient } from '../generated/prisma/client.ts'
+import { findAuthUser, readBearerToken, type AuthService } from './authService.ts'
 
 const ISSUER = 'rpv-api-mock'
 const ALGORITHM = 'HS256'
 
-/** Local development only: any email logs in as MOCK_USER and gets a signed, expiring JWT. */
-export function createMockAuthService(secret: string, ttlSeconds: number): AuthService {
+/**
+ * Local development only: `login(email)` signs in any account in the `users` table, without a
+ * password, and returns a signed, expiring JWT. Emails that aren't users can't log in.
+ */
+export function createMockAuthService(
+  prisma: PrismaClient,
+  secret: string,
+  ttlSeconds: number,
+): AuthService {
   if (secret.length < 32) {
     throw new Error('MOCK_AUTH_SECRET must be at least 32 characters.')
   }
@@ -22,31 +23,28 @@ export function createMockAuthService(secret: string, ttlSeconds: number): AuthS
     async authenticate(req) {
       const token = readBearerToken(req)
       if (!token) return null
+      let subject: string | undefined
       try {
-        const { payload } = await jwtVerify(token, key, {
-          issuer: ISSUER,
-          algorithms: [ALGORITHM],
-        })
-        return payload.sub === MOCK_USER.id ? MOCK_USER : null
+        const { payload } = await jwtVerify(token, key, { issuer: ISSUER, algorithms: [ALGORITHM] })
+        subject = payload.sub
       } catch {
         return null
       }
+      return subject ? findAuthUser(prisma, { id: subject }) : null
     },
 
-    async login() {
+    async login(email) {
+      const user = await findAuthUser(prisma, { email: email.toLowerCase() })
+      if (!user) return null
       const expiresAt = new Date(Date.now() + ttlSeconds * 1000)
-      const token = await new SignJWT({
-        email: MOCK_USER.email,
-        name: MOCK_USER.name,
-        isAdmin: MOCK_USER.isAdmin,
-      })
+      const token = await new SignJWT({})
         .setProtectedHeader({ alg: ALGORITHM })
         .setIssuer(ISSUER)
-        .setSubject(MOCK_USER.id)
+        .setSubject(user.id)
         .setIssuedAt()
         .setExpirationTime(expiresAt)
         .sign(key)
-      return { token, expiresAt, user: MOCK_USER }
+      return { token, expiresAt, user }
     },
   }
 }

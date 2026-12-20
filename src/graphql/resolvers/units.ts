@@ -6,7 +6,7 @@ import type {
   UnitResidentResolvers,
   UnitResolvers,
 } from '../generated/resolvers-types.ts'
-import { balanceFields, calculateBalanceCents } from '../../ledger/balance.ts'
+import { balanceFields, balanceStatus, calculateBalanceCents } from '../../ledger/balance.ts'
 import { badUserInput, conflict, notNull } from '../errors.ts'
 import type { GraphQLContext } from '../context.ts'
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.ts'
@@ -81,6 +81,28 @@ export const unitMutations: MutationResolvers = {
     prisma.unitResident.delete({ where: { id } }),
 }
 
+/** The unit's balance, or null when the caller may not see it. */
+async function readableBalanceCents(
+  unitId: string,
+  { prisma, access }: GraphQLContext,
+): Promise<number | null> {
+  if (!(await access.canReadUnit(unitId))) return null
+  return calculateBalanceCents(
+    (await prisma.unit
+      .findUnique({ where: { id: unitId } })
+      .transactions({ select: balanceFields })) ?? [],
+  )
+}
+
+/** Owner and resident counts in one query; Prisma batches it across a list of units. */
+async function countsOf(unitId: string, prisma: PrismaClient) {
+  const unit = await prisma.unit.findUniqueOrThrow({
+    where: { id: unitId },
+    select: { _count: { select: { owners: true, residents: true } } },
+  })
+  return unit._count
+}
+
 export const Unit: UnitResolvers = {
   owners: async (unit, _args, { prisma }) =>
     (await prisma.unit
@@ -94,18 +116,30 @@ export const Unit: UnitResolvers = {
     (await prisma.unit
       .findUnique({ where: { id: unit.id } })
       .residents({ where: { type: 'TENANT' }, orderBy: residentOrder })) ?? [],
-  transactions: async (unit, { year, personId }, { prisma }) =>
-    (await prisma.unit.findUnique({ where: { id: unit.id } }).transactions({
-      where: { year: year ?? undefined, personId: personId ?? undefined },
-      orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
-    })) ?? [],
-  documents: (unit, _args, { documentsByResource }) => documentsByResource('UNIT', unit.id),
-  balanceCents: async (unit, _args, { prisma }) =>
-    calculateBalanceCents(
+  transactions: async (unit, { year, personId }, { prisma, access }) => {
+    if (!(await access.canReadUnit(unit.id))) return []
+    return (
+      (await prisma.unit.findUnique({ where: { id: unit.id } }).transactions({
+        where: { year: year ?? undefined, personId: personId ?? undefined },
+        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+      })) ?? []
+    )
+  },
+  documents: async (unit, _args, { documentsByResource, access }) =>
+    (await access.canReadUnit(unit.id)) ? documentsByResource('UNIT', unit.id) : [],
+  balanceCents: (unit, _args, context) => readableBalanceCents(unit.id, context),
+  balanceStatus: async (unit, _args, context) => {
+    const cents = await readableBalanceCents(unit.id, context)
+    return cents === null ? null : balanceStatus(cents)
+  },
+  ownerCount: async (unit, _args, { prisma }) => (await countsOf(unit.id, prisma)).owners,
+  residentCount: async (unit, _args, { prisma }) => (await countsOf(unit.id, prisma)).residents,
+  tenantCount: async (unit, _args, { prisma }) =>
+    (
       (await prisma.unit
         .findUnique({ where: { id: unit.id } })
-        .transactions({ select: balanceFields })) ?? [],
-    ),
+        .residents({ where: { type: 'TENANT' }, select: { id: true } })) ?? []
+    ).length,
 }
 
 interface Link {

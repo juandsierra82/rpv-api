@@ -5,6 +5,7 @@ import type {
 } from '../generated/resolvers-types.ts'
 import { notNull } from '../errors.ts'
 import { assertNoDocuments } from './documents.ts'
+import { ownedUnitNumbers, residenceUnitNumbers } from './personFields.ts'
 import { personRoleFields } from './roles.ts'
 
 export const personQueries: QueryResolvers = {
@@ -33,7 +34,20 @@ export const personMutations: MutationResolvers = {
 // Relation fields use findUnique(...).relation() so Prisma batches the lookups for lists (no N+1).
 export const Person: PersonResolvers = {
   ...personRoleFields,
-  user: (person, _args, { prisma }) => prisma.user.findUnique({ where: { personId: person.id } }),
+  isOwner: async (person, _args, { prisma }) =>
+    (await ownedUnitNumbers(person.id, prisma)).length > 0,
+  isTenant: async (person, _args, { prisma }) =>
+    (
+      (await prisma.person
+        .findUnique({ where: { id: person.id } })
+        .residences({ where: { type: 'TENANT' }, select: { id: true }, take: 1 })) ?? []
+    ).length > 0,
+  ownedUnitNumbers: (person, _args, { prisma }) => ownedUnitNumbers(person.id, prisma),
+  residenceUnitNumbers: (person, _args, { prisma }) => residenceUnitNumbers(person.id, prisma),
+  user: (person, _args, { prisma, access }) =>
+    access.canReadPerson(person.id)
+      ? prisma.user.findUnique({ where: { personId: person.id } })
+      : null,
   ownerships: async (person, _args, { prisma }) =>
     (await prisma.person
       .findUnique({ where: { id: person.id } })
@@ -42,5 +56,6 @@ export const Person: PersonResolvers = {
     (await prisma.person
       .findUnique({ where: { id: person.id } })
       .residences({ orderBy: { residentSince: 'asc' } })) ?? [],
-  documents: (person, _args, { documentsByResource }) => documentsByResource('PERSON', person.id),
+  documents: (person, _args, { documentsByResource, access }) =>
+    access.canReadPerson(person.id) ? documentsByResource('PERSON', person.id) : [],
 }

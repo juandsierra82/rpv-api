@@ -24,3 +24,22 @@ export const personFields = {
   photoUrl: async (link: PersonLink, _args: unknown, { prisma }: GraphQLContext) =>
     (await personOf(link, prisma)).photoUrl,
 }
+
+/** Numbers of the units a person owns, sorted. Prisma batches these lookups across a list. */
+export async function ownedUnitNumbers(personId: string, prisma: PrismaClient): Promise<string[]> {
+  const ownerships = await prisma.person
+    .findUnique({ where: { id: personId } })
+    .ownerships({ select: { unit: { select: { number: true } } } })
+  return (ownerships ?? []).map((ownership) => ownership.unit.number).sort()
+}
+
+/** Numbers of the units a person lives in (as owner, tenant or other), sorted. */
+export async function residenceUnitNumbers(
+  personId: string,
+  prisma: PrismaClient,
+): Promise<string[]> {
+  const residences = await prisma.person
+    .findUnique({ where: { id: personId } })
+    .residences({ select: { unit: { select: { number: true } } } })
+  return [...new Set((residences ?? []).map((residence) => residence.unit.number))].sort()
+}

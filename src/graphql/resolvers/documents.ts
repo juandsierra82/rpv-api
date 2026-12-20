@@ -1,6 +1,6 @@
 import type { DocumentResourceType, Prisma, PrismaClient } from '../../generated/prisma/client.ts'
 import { documentOrder } from '../documentsByResource.ts'
-import { badUserInput, conflict, notNull } from '../errors.ts'
+import { badUserInput, conflict, forbidden, notNull } from '../errors.ts'
 import type {
   DocumentResolvers,
   MutationResolvers,
@@ -73,7 +73,17 @@ export const documentQueries: QueryResolvers = {
       where: genericDocuments(namespacePrefix),
       orderBy: [...documentOrder],
     }),
-  document: (_parent, { id }, { prisma }) => prisma.document.findUnique({ where: { id } }),
+  document: async (_parent, { id }, { prisma, access }) => {
+    const document = await prisma.document.findUnique({ where: { id } })
+    if (document?.resourceId) {
+      const allowed =
+        document.resourceType === 'UNIT'
+          ? await access.canReadUnit(document.resourceId)
+          : access.canReadPerson(document.resourceId)
+      if (!allowed) throw forbidden('You can only see documents of your own unit or yourself.')
+    }
+    return document
+  },
   documentFolders: async (_parent, { namespacePrefix }, { prisma }) => {
     const documents = await prisma.document.findMany({
       where: genericDocuments(namespacePrefix),
@@ -154,8 +164,13 @@ export const documentMutations: MutationResolvers = {
     prisma.documentSection.delete({ where: { id } }),
 }
 
+const storedFile = (url: string) => url.startsWith('/files/')
+
 export const Document: DocumentResolvers = {
   folderName: (document) => folderName(document.namespacePrefix),
+  url: (document, _args, { apiUrl }) =>
+    document.url.startsWith('/') ? new URL(document.url, apiUrl).href : document.url,
+  requiresSignIn: (document) => storedFile(document.url),
   sections: async (document, _args, { prisma }) =>
     (await prisma.document
       .findUnique({ where: { id: document.id } })
