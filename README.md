@@ -520,7 +520,8 @@ yarn test:watch   # re-run on file changes
 | `yarn db:migrate` | Create and apply a migration after changing `prisma/schema.prisma` (section 10) |
 | `yarn db:deploy` | Apply migrations the database doesn't have yet (production runs this on every deploy) |
 | `yarn db:reset` | Drop all tables and data, then re-apply every migration |
-| `yarn files:sync` | Upload `storage/files/` to the S3 bucket (`files/`), e.g. after seeding new documents |
+| `yarn files:sync:dev` | Upload `storage/files/` to the dev bucket `royalpalmvillas-org-dev` (`files/`), e.g. after seeding new documents |
+| `yarn files:sync:prod` | The same, to the production bucket `royalpalmvillas-org` |
 | `yarn deploy` / `deploy:list` / `deploy:rollback` | Deploy the API to production, list releases, roll back ([`deploy/README.md`](deploy/README.md)) |
 | `yarn test` / `yarn test:watch` | Run the unit tests (section 11) |
 | `yarn auth:token [--google]` | Sign in on Cognito and print an access token for curl (section 9) |
@@ -581,4 +582,6 @@ src/
 
 Production runs on AWS Lightsail with Docker (API, Postgres, Caddy for HTTPS) and keeps document files in S3. How to deploy, roll back, restore a backup and reach the production database: [`deploy/README.md`](deploy/README.md). The plan and its status: [`intents/deployment-plan.md`](intents/deployment-plan.md).
 
-Document files: locally `FILES_STORAGE=local` serves `storage/files/`; set `FILES_STORAGE=s3` and `S3_BUCKET=royalpalmvillas-org` to read the bucket with your AWS sign-in (`AWS_PROFILE=rpv`). After adding files locally, `yarn files:sync` uploads them.
+Document files: locally `FILES_STORAGE=local` serves `storage/files/`; set `FILES_STORAGE=s3` and `S3_BUCKET=royalpalmvillas-org-dev` to use the **dev bucket** with your AWS sign-in (`AWS_PROFILE=rpv`). Local development never uses production's bucket (`royalpalmvillas-org`). After adding files locally, `yarn files:sync:dev` (and, for production, `yarn files:sync:prod`) uploads them.
+
+Person photos (`intents/user-avatars.md`) need `FILES_STORAGE=s3`: `createPersonPhotoUpload` gives the browser a presigned POST for `files/avatars/<personId>/<uuid>.<ext>` (5 minutes, WebP/JPEG/PNG, at most 2 MB), the browser uploads straight to S3, and `updatePerson(photoUrl: photoPath)` checks the file and saves it, deleting the previous photo. Each bucket's CORS allows those POSTs from one origin only: `http://localhost:5173` (dev) and `https://royalpalmvillas.org` (production).

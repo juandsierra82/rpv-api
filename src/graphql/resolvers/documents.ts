@@ -6,6 +6,7 @@ import type {
   MutationResolvers,
   QueryResolvers,
 } from '../generated/resolvers-types.ts'
+import { fileUrl } from '../fileUrl.ts'
 
 const SLUG_PATH = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/
 
@@ -168,8 +169,7 @@ const storedFile = (url: string) => url.startsWith('/files/')
 
 export const Document: DocumentResolvers = {
   folderName: (document) => folderName(document.namespacePrefix),
-  url: (document, _args, { apiUrl }) =>
-    document.url.startsWith('/') ? new URL(document.url, apiUrl).href : document.url,
+  url: (document, _args, { apiUrl }) => fileUrl(document.url, apiUrl),
   requiresSignIn: (document) => storedFile(document.url),
   sections: async (document, _args, { prisma }) =>
     (await prisma.document

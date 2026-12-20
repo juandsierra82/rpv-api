@@ -11,7 +11,7 @@ The `rpv-deploy` agent (`.claude/agents/rpv-deploy.md`) runs these same commands
 | Site and API | https://royalpalmvillas.org (API at `/graphql`, `/files/*`, `/health`) |
 | Server | AWS Lightsail `rpv-prod`, Ubuntu 24.04, 1 GB + 1 GB swap, static IP `34.232.111.171`, us-east-1 |
 | SSH | host `rpv` in `~/.ssh/config` (user `ubuntu`, key `~/.ssh/rpv-prod.pem`) |
-| Document files | S3 bucket `royalpalmvillas-org`, under `files/` (private; the API streams them after the sign-in check) |
+| Document files and person photos | S3 bucket `royalpalmvillas-org`, under `files/` (photos under `files/avatars/`; private; the API streams them after the sign-in check). Browsers upload photos straight to the bucket with presigned POSTs; its CORS rule allows POST from `https://royalpalmvillas.org` only. Local development uses the separate bucket `royalpalmvillas-org-dev` (CORS: `http://localhost:5173`) |
 | Backups | nightly `pg_dump` to `s3://royalpalmvillas-org/backups/` (kept 30 days), plus Lightsail's daily server snapshot (3 AM Miami) |
 | Billing alert | AWS budget `rpv-monthly`, $17/month, emails at 80% and 100% |
 
@@ -126,7 +126,7 @@ docker compose -f /srv/rpv/api/releases/$ID/deploy/compose.yaml --env-file /srv/
    ```
    DATABASE_URL="postgresql://rpv:<password>@localhost:5433/rpv?schema=public" yarn db:seed:local
    ```
-   That way `local-seeds/seed.json` never leaves your machine. The seed also copies files into the local `storage/files`; they're already in the bucket. For new ones, run `yarn files:sync`.
+   That way `local-seeds/seed.json` never leaves your machine. The seed also copies files into the local `storage/files`; they're already in the bucket. For new ones, run `yarn files:sync:prod`.
 3. Deploy the website (rpv-frontend `DEPLOY.md`). Until then, the site address shows an empty page; `/health` already works.
 
 ## Check it worked
@@ -233,5 +233,5 @@ ssh rpv "docker compose -f /srv/rpv/api/current/deploy/compose.yaml --env-file /
 Caddy gets and renews certificates by itself; it needs DNS pointing at the server and ports 80 and 443 open. Check with `ssh rpv 'docker logs --tail 100 rpv-caddy-1'`.
 
 ### Documents don't open (404 or 500)
-- **404:** the file isn't in the bucket under `files/`. Check with `aws s3 ls s3://royalpalmvillas-org/files/ --recursive --profile rpv`, and upload missing ones with `yarn files:sync`.
+- **404:** the file isn't in the bucket under `files/`. Check with `aws s3 ls s3://royalpalmvillas-org/files/ --recursive --profile rpv`, and upload missing ones with `yarn files:sync:prod`.
 - **500:** look for S3 errors in the API log. A message like "S3 denied …" means the bucket key or policy is wrong.

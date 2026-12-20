@@ -93,6 +93,7 @@ export function mockContext(
     requestLog: { id: 'test' },
     apiUrl: 'http://api.test',
     documentsByResource: vi.fn(),
+    fileStorage: null,
     ...overrides,
   }
 }

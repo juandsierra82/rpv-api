@@ -1,11 +1,13 @@
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
   S3Client,
   S3ServiceException,
 } from '@aws-sdk/client-s3'
+import { createPresignedPost } from '@aws-sdk/s3-presigned-post'
 import express, { type RequestHandler, type Response } from 'express'
 import { log } from './logging/requestLogger.ts'
 
@@ -19,21 +21,77 @@ export function localFileStore(dir: string): RequestHandler {
   return express.static(dir, { index: false, dotfiles: 'deny', fallthrough: true })
 }
 
+/** A one-time permission to upload one object straight to S3 (a presigned POST). */
+export interface PresignedUpload {
+  /** POST multipart/form-data here: every field, then the file last as `file`. */
+  url: string
+  fields: Record<string, string>
+  expiresAt: Date
+}
+
+/** Uploads and checks on stored files. Only with FILES_STORAGE=s3; null otherwise. */
+export interface FileStorage {
+  /** Permission to upload `files/<path>` with exactly this content type and at most maxBytes. */
+  createUpload: (input: {
+    path: string
+    contentType: string
+    maxBytes: number
+    expiresInSeconds: number
+  }) => Promise<PresignedUpload>
+  /** True when `files/<path>` exists. */
+  exists: (path: string) => Promise<boolean>
+  /** Deletes `files/<path>` (the bucket's versioning keeps old versions for a while). */
+  remove: (path: string) => Promise<void>
+}
+
 /**
- * Files from an S3 bucket (FILES_STORAGE=s3): /files/<path> is the object `files/<path>`.
- * The bucket stays private; the API streams the file to the signed-in caller.
+ * Files in an S3 bucket (FILES_STORAGE=s3): /files/<path> is the object `files/<path>`.
+ * The bucket stays private; the API streams files to signed-in callers (`handler`), and
+ * browsers upload straight to it with presigned POSTs (`storage`).
  * Credentials come from the AWS SDK's default chain: AWS_PROFILE locally,
  * AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY on the server.
  */
-export function s3FileStore({
-  bucket,
-  region,
-}: {
-  bucket: string
-  region: string
-}): RequestHandler {
+export function createS3Files({ bucket, region }: { bucket: string; region: string }): {
+  handler: RequestHandler
+  storage: FileStorage
+} {
   const s3 = new S3Client({ region })
+  const key = (path: string) => `files/${path.replace(/^\/+/, '')}`
 
+  const storage: FileStorage = {
+    async createUpload({ path, contentType, maxBytes, expiresInSeconds }) {
+      const { url, fields } = await createPresignedPost(s3, {
+        Bucket: bucket,
+        Key: key(path),
+        Conditions: [
+          ['content-length-range', 1, maxBytes],
+          ['eq', '$Content-Type', contentType],
+        ],
+        Fields: { 'Content-Type': contentType },
+        Expires: expiresInSeconds,
+      })
+      return { url, fields, expiresAt: new Date(Date.now() + expiresInSeconds * 1000) }
+    },
+    async exists(path) {
+      try {
+        await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key(path) }))
+        return true
+      } catch (error) {
+        const status =
+          error instanceof S3ServiceException ? error.$metadata.httpStatusCode : undefined
+        if (status === 404 || status === 403) return false
+        throw error
+      }
+    },
+    async remove(path) {
+      await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key(path) }))
+    },
+  }
+
+  return { handler: s3Handler(s3, bucket), storage }
+}
+
+function s3Handler(s3: S3Client, bucket: string): RequestHandler {
   return (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       next()

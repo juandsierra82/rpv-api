@@ -8,6 +8,7 @@ import type { SignInLinkService } from './auth/signInLinks.ts'
 import type { AuthService } from './auth/authService.ts'
 import { authenticate, requireUser } from './auth/middleware.ts'
 import { fileAccess } from './fileAccess.ts'
+import type { FileStorage } from './fileStore.ts'
 import {
   depthLimit,
   filesLimit,
@@ -33,6 +34,8 @@ export interface AppOptions {
   corsOrigins: string[]
   /** Serves the stored files (see fileStore.ts). */
   files: RequestHandler
+  /** Uploads straight to S3; null with FILES_STORAGE=local. */
+  fileStorage: FileStorage | null
   apiUrl: string
   isProduction: boolean
 }
@@ -50,6 +53,7 @@ export async function createApp({
   signInLinks,
   corsOrigins,
   files,
+  fileStorage,
   apiUrl,
   isProduction,
 }: AppOptions) {
@@ -102,6 +106,7 @@ export async function createApp({
           access: createAccess(prisma, res.locals.currentUser),
           requestLog: res.locals.requestLog,
           apiUrl,
+          fileStorage,
           documentsByResource: createDocumentsByResource(prisma),
         }),
     }),

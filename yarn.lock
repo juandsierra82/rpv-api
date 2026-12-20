@@ -334,6 +334,19 @@
     "@smithy/types" "^4.21.0"
     tslib "^2.6.2"
 
+"@aws-sdk/s3-presigned-post@^3.1194.0":
+  version "3.1194.0"
+  resolved "https://registry.yarnpkg.com/@aws-sdk/s3-presigned-post/-/s3-presigned-post-3.1194.0.tgz#45d904ff3829846e0daabe6624b8e66f17cd4e4b"
+  integrity sha512-KbYRzVDYVYyqUaz9+gyMN/eb9L+DCWk0JXMS5TPnzOPKEg+nB7GkzicxLCd32lQ9osI8Y7yqVL4OeaK3eopHDw==
+  dependencies:
+    "@aws-sdk/client-s3" "^3.1194.0"
+    "@aws-sdk/core" "^3.982.2"
+    "@aws-sdk/types" "^3.975.2"
+    "@smithy/core" "^3.43.2"
+    "@smithy/signature-v4" "^5.7.6"
+    "@smithy/types" "^4.21.0"
+    tslib "^2.6.2"
+
 "@aws-sdk/signature-v4-multi-region@^3.996.53":
   version "3.996.53"
   resolved "https://registry.yarnpkg.com/@aws-sdk/signature-v4-multi-region/-/signature-v4-multi-region-3.996.53.tgz#f2c41e0bf10adbf27271024ae43862c6355780ac"

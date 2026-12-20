@@ -1,5 +1,6 @@
 import type { PrismaClient } from '../../generated/prisma/client.ts'
 import type { GraphQLContext } from '../context.ts'
+import { fileUrl } from '../fileUrl.ts'
 
 interface PersonLink {
   personId: string
@@ -21,8 +22,8 @@ export const personFields = {
     (await personOf(link, prisma)).email,
   phone: async (link: PersonLink, _args: unknown, { prisma }: GraphQLContext) =>
     (await personOf(link, prisma)).phone,
-  photoUrl: async (link: PersonLink, _args: unknown, { prisma }: GraphQLContext) =>
-    (await personOf(link, prisma)).photoUrl,
+  photoUrl: async (link: PersonLink, _args: unknown, { prisma, apiUrl }: GraphQLContext) =>
+    fileUrl((await personOf(link, prisma)).photoUrl, apiUrl),
 }
 
 /** Numbers of the units a person owns, sorted. Prisma batches these lookups across a list. */

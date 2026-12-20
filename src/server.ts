@@ -5,7 +5,7 @@ import { createSignInLinkService, withSignInLinks } from './auth/signInLinks.ts'
 import { env, isProduction } from './config/env.ts'
 import { createApp } from './app.ts'
 import { createPrismaClient } from './db/prisma.ts'
-import { localFileStore, s3FileStore } from './fileStore.ts'
+import { createS3Files, localFileStore, type FileStorage } from './fileStore.ts'
 import type { PrismaClient } from './generated/prisma/client.ts'
 
 function createAuthProvider(prisma: PrismaClient): AuthService {
@@ -31,13 +31,19 @@ function createAuthProvider(prisma: PrismaClient): AuthService {
   return createMockAuthService(prisma, env.mockAuthSecret, env.mockTokenTtlSeconds)
 }
 
-function createFileStore() {
+/** Serving /files, plus uploads when the files are in S3 (FILES_STORAGE=s3). */
+function createFiles(): {
+  handler: ReturnType<typeof localFileStore>
+  storage: FileStorage | null
+} {
   if (env.filesStorage === 's3') {
     if (!env.s3Bucket) throw new Error('FILES_STORAGE=s3 needs S3_BUCKET.')
-    return s3FileStore({ bucket: env.s3Bucket, region: env.awsRegion })
+    return createS3Files({ bucket: env.s3Bucket, region: env.awsRegion })
   }
-  return localFileStore(env.filesDir)
+  return { handler: localFileStore(env.filesDir), storage: null }
 }
+
+const files = createFiles()
 
 const prisma = createPrismaClient(env.databaseUrl, env.logDbQueries)
 const signInLinks = createSignInLinkService(prisma, env.signInLinkSecret, env.frontendUrl)
@@ -47,7 +53,8 @@ const { httpServer, apollo } = await createApp({
   authService: withSignInLinks(createAuthProvider(prisma), signInLinks),
   signInLinks,
   corsOrigins: env.corsOrigins,
-  files: createFileStore(),
+  files: files.handler,
+  fileStorage: files.storage,
   apiUrl: env.apiUrl,
   isProduction,
 })

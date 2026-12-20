@@ -94,6 +94,7 @@ type Person {
   name: String!
   email: String
   phone: String
+  "The person's photo: a full URL. Uploaded photos are served by the API at /files/avatars/... and need the Bearer token, like documents."
   photoUrl: String
   "The person's login account. Null unless you're an admin or it's your own."
   user: User
@@ -414,7 +415,25 @@ input UpdatePersonInput {
   name: String
   email: String
   phone: String
+  "null removes the photo. Otherwise the photoPath from createPersonPhotoUpload for this person, once the upload is done, or an external https:// URL."
   photoUrl: String
+}
+
+"One form field of a presigned S3 upload."
+type UploadField {
+  name: String!
+  value: String!
+}
+
+"A one-time permission to upload one photo straight to S3."
+type PhotoUpload {
+  "POST the file here as multipart/form-data: every field in `fields`, in order, then the file last, as the field `file`. S3 answers 204 when it's stored."
+  url: String!
+  fields: [UploadField!]!
+  "After the upload succeeds, save it with updatePerson(id, input: { photoUrl: photoPath })."
+  photoPath: String!
+  "The permission stops working at this time (5 minutes)."
+  expiresAt: DateTime!
 }
 
 input CreateUnitInput {
@@ -645,6 +664,8 @@ type Mutation {
 
   createPerson(input: CreatePersonInput!): Person!
   updatePerson(id: ID!, input: UpdatePersonInput!): Person!
+  "Admin accounts only. Permission to upload a photo for this person straight to S3. contentType: image/webp, image/jpeg or image/png; the file must be 2 MB or less."
+  createPersonPhotoUpload(personId: ID!, contentType: String!): PhotoUpload!
   "Also removes the person's ownership and residence records. Fails with CONFLICT while the person has documents."
   deletePerson(id: ID!): Person!
 
