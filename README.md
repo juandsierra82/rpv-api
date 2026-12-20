@@ -453,7 +453,7 @@ The script prints a link. Sign in in the browser, and the token is printed to th
    # url: http://localhost:5173/sign-in-link#token=…
    ```
 2. The frontend's `/sign-in-link` page reads the token from the URL fragment (`#token=…`, which browsers never send to servers) and calls `mutation { redeemSignInLink(token: "…") { token expiresAt } }`. The returned token is used as `Bearer`. `me` then shows `name: "Guest"`, `isAdmin: false`, `readsEverything: true`, `signedInWithLink: true`.
-- **Rules:** a link works once, and everything ends 30 minutes after it was created. `revokeSignInLink(id)` ends it, and any session from it, immediately. `signInLinks` lists recent links.
+- **Rules:** a link works for `maxUses` people (`createSignInLink(input: { maxUses: 10 })`, 1–50, default 1; each one gets their own session; `useCount` shows how many have), and everything ends 30 minutes after it was created. `revokeSignInLink(id)` ends it, and any session from it, immediately. `signInLinks` lists recent links.
 - **Safety:** only a SHA-256 hash of the link's token is stored, and tokens are never logged. Sessions are JWTs signed with `SIGN_IN_LINK_SECRET` and re-checked against the link on every request. The request log shows them as `user=sign-in-link:<id>`.
 
 **For the frontend:**

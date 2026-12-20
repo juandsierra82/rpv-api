@@ -585,7 +585,11 @@ type SignInLink {
   createdAt: DateTime!
   "The link and any session opened from it stop working at this time (30 minutes after creation)."
   expiresAt: DateTime!
-  "When the link was opened; a link can be opened once."
+  "How many people can open it."
+  maxUses: Int!
+  "How many times it has been opened."
+  useCount: Int!
+  "When it was last opened."
   usedAt: DateTime
   revokedAt: DateTime
   "Not revoked and not expired."
@@ -609,6 +613,8 @@ input CreateSignInLinkInput {
   "Who it's for (only recorded, the API doesn't send the email)."
   recipientEmail: String
   note: String
+  "How many people can open it, 1 to 50 (default 1). Each one gets their own guest session."
+  maxUses: Int
 }
 
 type LoginPayload {
@@ -628,7 +634,7 @@ type Mutation {
 
   "Admin accounts only. Creates a sign-in link: whoever opens it is signed in as a guest (not an admin) who can view the whole site, but change nothing, for 30 minutes."
   createSignInLink(input: CreateSignInLinkInput!): CreatedSignInLink!
-  "Public. Opens a sign-in link (once) and returns a session token. UNAUTHENTICATED if the link is wrong, used, revoked or expired."
+  "Public. Opens a sign-in link (one of its uses) and returns a session token. UNAUTHENTICATED if the link is wrong, used up, revoked or expired."
   redeemSignInLink(token: String!): SignInLinkSession!
   "Admin accounts only. Ends the link and any session opened from it, immediately."
   revokeSignInLink(id: ID!): SignInLink!

@@ -42,7 +42,7 @@ The API had mock auth only: any email logged in as one built-in admin. Before re
   - The token is 32 random bytes; only its SHA-256 hash is stored.
   - The token sits in the URL fragment: `<FRONTEND_URL>/sign-in-link#token=…`.
   - The admin sends the link themselves. Sending email from the API would need Amazon SES.
-- **Opening it:** public `redeemSignInLink(token)` works once. It returns a session JWT (HS256 with `SIGN_IN_LINK_SECRET`) that expires with the link, 30 minutes after it was created.
+- **Opening it:** public `redeemSignInLink(token)` uses one of the link's uses (`maxUses`, 1–50, chosen when it's created; default 1, added 2026-12-20). Each use gets its own session. It returns a session JWT (HS256 with `SIGN_IN_LINK_SECRET`) that expires with the link, 30 minutes after it was created.
 - **Each request:**
   - `withSignInLinks` tries a link session first, then the provider (mock or Cognito)
   - it re-checks the link, so revoking it or reaching its expiry ends the session at once
@@ -83,7 +83,7 @@ The API had mock auth only: any email logged in as one built-in admin. Before re
   - an unknown email can't log in
   - a non-admin sees only their unit's balance and gets 403 on mutations
   - a sign-in link guest sees all 21 balances, the users and the files, and gets `FORBIDDEN` on mutations and on `signInLinks`
-  - a link opens only once, and stops working when revoked
+  - a link opens at most `maxUses` times (one atomic update, so simultaneous opens can't exceed it), and stops working when revoked
 - **Cognito mode:**
   - missing and fake tokens are `UNAUTHENTICATED`, and `login` is `FORBIDDEN`
   - a real Google sign-in through `yarn auth:token --google` was recognized as Juan (admin), and `user_identities` got his `sub`

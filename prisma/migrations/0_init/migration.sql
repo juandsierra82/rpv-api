@@ -114,6 +114,8 @@ CREATE TABLE "sign_in_links" (
     "recipient_email" TEXT,
     "note" TEXT,
     "expires_at" TIMESTAMP(3) NOT NULL,
+    "max_uses" INTEGER NOT NULL DEFAULT 1,
+    "use_count" INTEGER NOT NULL DEFAULT 0,
     "used_at" TIMESTAMP(3),
     "revoked_at" TIMESTAMP(3),
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,

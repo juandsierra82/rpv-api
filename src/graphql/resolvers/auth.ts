@@ -6,6 +6,7 @@ import type {
   QueryResolvers,
 } from '../generated/resolvers-types.ts'
 import { badUserInput } from '../errors.ts'
+import { SIGN_IN_LINK_MAX_USES } from '../../auth/signInLinks.ts'
 
 const EMAIL = /^[^\s@]+@[^\s@]+$/
 
@@ -39,17 +40,26 @@ export const authMutations: MutationResolvers = {
     if (input.recipientEmail != null && !EMAIL.test(input.recipientEmail)) {
       throw badUserInput('recipientEmail must be a valid email address.')
     }
+    const maxUses = input.maxUses ?? 1
+    if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > SIGN_IN_LINK_MAX_USES) {
+      throw badUserInput(
+        `maxUses must be a whole number from 1 to ${String(SIGN_IN_LINK_MAX_USES)}.`,
+      )
+    }
     const { id, url } = await signInLinks.create({
       createdById: currentUser.id,
       recipientEmail: input.recipientEmail,
       note: input.note,
+      maxUses,
     })
     return { url, link: await prisma.signInLink.findUniqueOrThrow({ where: { id } }) }
   },
   redeemSignInLink: async (_parent, { token }, { signInLinks }) => {
     const session = await signInLinks.redeem(token)
     if (!session) {
-      throw unauthenticated('This link is not valid. It may have expired or already been used.')
+      throw unauthenticated(
+        'This link is not valid. It may have expired or been used as many times as it allows.',
+      )
     }
     return session
   },
