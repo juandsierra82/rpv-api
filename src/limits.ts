@@ -83,6 +83,9 @@ export function depthLimit(maxDepth: number) {
       for (const selection of set.selections) {
         if (deepest > maxDepth) break
         if (selection.kind === Kind.FIELD) {
+          // Schema questions (__schema, __type) are deep by nature and only answered outside
+          // production (introspection is off there), so they don't count; codegen needs them.
+          if (selection.name.value.startsWith('__')) continue
           if (selection.selectionSet) {
             deepest = Math.max(deepest, depthOf(selection.selectionSet, depth + 1, seen))
           }
