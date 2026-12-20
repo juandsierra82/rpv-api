@@ -19,5 +19,5 @@
     "skipLibCheck": true,
     "resolveJsonModule": true
   },
-  "include": ["src", "scripts", "prisma7.config.ts", "codegen.ts"]
+  "include": ["src", "scripts", "prisma7.config.ts", "codegen.ts", "vitest.config.ts"]
 }

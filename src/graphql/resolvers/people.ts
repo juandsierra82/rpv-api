@@ -4,6 +4,7 @@ import type {
   QueryResolvers,
 } from '../generated/resolvers-types.ts'
 import { notNull } from '../errors.ts'
+import { assertNoDocuments } from './documents.ts'
 
 export const personQueries: QueryResolvers = {
   people: (_parent, _args, { prisma }) => prisma.person.findMany({ orderBy: { name: 'asc' } }),
@@ -22,7 +23,10 @@ export const personMutations: MutationResolvers = {
         photoUrl: input.photoUrl,
       },
     }),
-  deletePerson: (_parent, { id }, { prisma }) => prisma.person.delete({ where: { id } }),
+  deletePerson: async (_parent, { id }, { prisma }) => {
+    await assertNoDocuments(prisma, 'PERSON', id)
+    return prisma.person.delete({ where: { id } })
+  },
 }
 
 // Relation fields use findUnique(...).relation() so Prisma batches the lookups for lists (no N+1).
@@ -36,4 +40,5 @@ export const Person: PersonResolvers = {
     (await prisma.person
       .findUnique({ where: { id: person.id } })
       .residences({ orderBy: { residentSince: 'asc' } })) ?? [],
+  documents: (person, _args, { documentsByResource }) => documentsByResource('PERSON', person.id),
 }

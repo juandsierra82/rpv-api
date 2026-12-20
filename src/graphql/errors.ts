@@ -6,6 +6,10 @@ export function badUserInput(message: string): GraphQLError {
   return new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } })
 }
 
+export function conflict(message: string): GraphQLError {
+  return new GraphQLError(message, { extensions: { code: 'CONFLICT' } })
+}
+
 /**
  * For update inputs: `undefined` leaves the field unchanged.
  * `null` is rejected for fields that cannot be empty.
@@ -28,20 +32,19 @@ const prismaErrors: Record<string, { code: string; message: (meta: unknown) => s
   P2025: { code: 'NOT_FOUND', message: () => 'Record not found.' },
 }
 
+export function knownPrismaError(error: unknown): { code: string; message: string } | undefined {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return undefined
+  const known = prismaErrors[error.code]
+  return known && { code: known.code, message: known.message(error.meta) }
+}
+
 /** Turn known database errors into clear GraphQL errors; hide details of unexpected ones in production. */
 export function createFormatError(hideInternalErrors: boolean) {
   return (formatted: GraphQLFormattedError, error: unknown): GraphQLFormattedError => {
     const original = unwrapResolverError(error)
-
-    if (original instanceof Prisma.PrismaClientKnownRequestError) {
-      const known = prismaErrors[original.code]
-      if (known) {
-        return {
-          ...formatted,
-          message: known.message(original.meta),
-          extensions: { code: known.code },
-        }
-      }
+    const known = knownPrismaError(original)
+    if (known) {
+      return { ...formatted, message: known.message, extensions: { code: known.code } }
     }
 
     const code = formatted.extensions?.code

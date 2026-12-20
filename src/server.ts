@@ -1,14 +1,26 @@
-import { mockAuthService } from './auth/authService.ts'
+import { createMockAuthService } from './auth/mockAuthService.ts'
 import { env, isProduction } from './config/env.ts'
 import { createApp } from './app.ts'
 import { createPrismaClient } from './db/prisma.ts'
 
-const prisma = createPrismaClient(env.databaseUrl)
+if (isProduction) {
+  throw new Error(
+    'No production auth provider is configured yet; the mock auth service is dev-only.',
+  )
+}
+if (!env.mockAuthSecret) {
+  throw new Error(
+    'Missing MOCK_AUTH_SECRET. Copy it from .env.example into .env and set a random value.',
+  )
+}
+
+const prisma = createPrismaClient(env.databaseUrl, env.logDbQueries)
 
 const { httpServer, apollo } = await createApp({
   prisma,
-  authService: mockAuthService,
+  authService: createMockAuthService(env.mockAuthSecret, env.mockTokenTtlSeconds),
   corsOrigins: env.corsOrigins,
+  filesDir: env.filesDir,
   isProduction,
 })
 
@@ -20,7 +32,7 @@ httpServer.listen(env.port, () => {
 
 async function shutdown(signal: string) {
   console.log(`${signal} received, shutting down…`)
-  await apollo.stop() // also closes the HTTP server and waits for open requests
+  await apollo.stop()
   await prisma.$disconnect()
   process.exit(0)
 }

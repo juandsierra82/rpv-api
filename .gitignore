@@ -15,3 +15,9 @@ src/graphql/generated
 !.vscode/extensions.json
 .idea
 .DS_Store
+
+# Real data: never commit (names, phones, emails, association documents)
+data-assets/
+local-seeds/
+# Files the API serves (FILES_DIR)
+storage/

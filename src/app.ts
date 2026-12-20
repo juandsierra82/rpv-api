@@ -5,27 +5,39 @@ import { expressMiddleware } from '@as-integrations/express5'
 import cors from 'cors'
 import express, { type ErrorRequestHandler } from 'express'
 import type { AuthService } from './auth/authService.ts'
-import { authenticate } from './auth/middleware.ts'
+import { authenticate, requireUser } from './auth/middleware.ts'
 import { createAuthRouter } from './auth/router.ts'
 import type { PrismaClient } from './generated/prisma/client.ts'
 import type { GraphQLContext } from './graphql/context.ts'
+import { authPlugin } from './graphql/authPlugin.ts'
+import { createDocumentsByResource } from './graphql/documentsByResource.ts'
 import { createFormatError } from './graphql/errors.ts'
+import { loggingPlugin } from './graphql/loggingPlugin.ts'
 import { schema } from './graphql/schema.ts'
+import { logError, requestLogger } from './logging/requestLogger.ts'
 
 export interface AppOptions {
   prisma: PrismaClient
   authService: AuthService
   corsOrigins: string[]
+  filesDir: string
   isProduction: boolean
 }
 
 /**
  * Builds the Express app:
  *   GET  /health   – server and database check
- *   GET  /auth/me  – who is calling (auth module)
+ *   GET  /auth/me  – who is calling (401 without a valid Bearer token)
+ *   GET  /files/*  – stored document files (401 without a valid Bearer token)
  *   POST /graphql  – GraphQL API (GET opens Apollo Sandbox outside production)
  */
-export async function createApp({ prisma, authService, corsOrigins, isProduction }: AppOptions) {
+export async function createApp({
+  prisma,
+  authService,
+  corsOrigins,
+  filesDir,
+  isProduction,
+}: AppOptions) {
   const app = express()
   const httpServer = http.createServer(app)
 
@@ -34,11 +46,12 @@ export async function createApp({ prisma, authService, corsOrigins, isProduction
     introspection: !isProduction,
     formatError: createFormatError(isProduction),
     // Lets in-flight requests finish when the server shuts down.
-    plugins: [ApolloServerPluginDrainHttpServer({ httpServer })],
+    plugins: [ApolloServerPluginDrainHttpServer({ httpServer }), loggingPlugin, authPlugin],
   })
   await apollo.start()
 
   app.disable('x-powered-by')
+  app.use(requestLogger)
   app.use(cors({ origin: corsOrigins, credentials: true }))
   app.use(express.json({ limit: '1mb' }))
   app.use(authenticate(authService))
@@ -55,9 +68,22 @@ export async function createApp({ prisma, authService, corsOrigins, isProduction
   app.use('/auth', createAuthRouter())
 
   app.use(
+    '/files',
+    requireUser,
+    express.static(filesDir, { index: false, dotfiles: 'deny', fallthrough: true }),
+  )
+
+  app.use(
     '/graphql',
     expressMiddleware(apollo, {
-      context: ({ res }) => Promise.resolve({ prisma, currentUser: res.locals.currentUser }),
+      context: ({ res }) =>
+        Promise.resolve({
+          prisma,
+          currentUser: res.locals.currentUser,
+          authService,
+          requestLog: res.locals.requestLog,
+          documentsByResource: createDocumentsByResource(prisma),
+        }),
     }),
   )
 
@@ -66,7 +92,7 @@ export async function createApp({ prisma, authService, corsOrigins, isProduction
   })
 
   const errorHandler: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
-    console.error(error)
+    logError('Unhandled error', error)
     res.status(500).json({ error: 'Internal server error' })
   }
   app.use(errorHandler)

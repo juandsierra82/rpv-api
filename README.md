@@ -8,7 +8,8 @@ GraphQL API for the Royal Palm Villas Condominiums website ([`rpv-frontend`](../
 |---|---|
 | `POST /graphql` | The GraphQL API. Opening it in a browser shows Apollo Sandbox (outside production). |
 | `GET /health` | Checks the server and the database connection. |
-| `GET /auth/me` | The current user. Returns a mock user until OAuth is connected (see section 9). |
+| `GET /auth/me` | The current user for the Bearer token sent; 401 without a valid one (see section 9). |
+| `GET /files/...` | Document files (e.g. `/files/bylaws/rpv-rules-and-regulations.pdf`) from `FILES_DIR`; 401 without a valid Bearer token. |
 
 The plan and decisions behind this first version are in [`initial-plan/initial-mvp.md`](initial-plan/initial-mvp.md).
 
@@ -61,7 +62,11 @@ cp .env.example .env  # then edit if your database settings differ
 | `DATABASE_URL` | `postgresql://rpv:rpv_local_dev@localhost:5434/rpv?schema=public` | Postgres connection string |
 | `PORT` | `4000` | HTTP port |
 | `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated browser origins allowed to call the API (the Vite dev server) |
-| `NODE_ENV` | `development` | `production` turns off introspection/Sandbox and hides internal error details |
+| `NODE_ENV` | `development` | `production` turns off introspection/Sandbox and hides internal error details. The server refuses to start in production until a real auth provider exists. |
+| `MOCK_AUTH_SECRET` | (none, required) | Signs mock login tokens. At least 32 characters; generate with `openssl rand -base64 48` |
+| `MOCK_TOKEN_TTL_SECONDS` | `3600` | Mock token lifetime. Set it low (e.g. `30`) to test expired tokens |
+| `LOG_DB_QUERIES` | `true` | Log every SQL query Prisma runs (see section 5). `false` hides them |
+| `FILES_DIR` | `storage/files` | Folder served at `/files/...` (git-ignored). The seed copies document files here |
 
 ## 4. Create the tables
 
@@ -76,7 +81,20 @@ yarn db:reset         # drops ALL tables and data, then recreates them from the 
 When an AI coding agent runs `db:reset`, Prisma refuses unless you've explicitly agreed, so expect it to ask you first.
 Once real data exists, switch to Prisma migrations (`prisma migrate dev`) so changes become reviewable SQL files.
 
-The database starts out **empty**. There is no seed script yet; add data through GraphQL mutations (section 6) or with psql (section 7).
+The database starts out **empty**. Fill it with a seed file (below), GraphQL mutations (section 6), or psql (section 7).
+
+### Seed data
+
+```bash
+yarn db:seed:local          # the real data: local-seeds/seed.json
+yarn db:seed <file.json>    # any seed file in the same format
+```
+
+- **The real data stays out of git:** `data-assets/` (the source files: directory and PDFs), `local-seeds/` (the seed file built from them) and `storage/` (the files the API serves) are all git-ignored. `seeds/` is committed and empty for now, ready for randomized sample data.
+- **Runner:** [`scripts/seed.ts`](scripts/seed.ts) loads one JSON file in a single transaction: `people` (each with a `key`), `units` (owners and residents refer to people by key), `documents` and `users`.
+  - Emails are lowercased.
+  - For a FILE document, the runner copies `file.source` to `FILES_DIR/file.storedAs`, and its URL becomes `/files/<storedAs>`.
+- **It never overwrites:** it refuses to run while `units`, `people`, `users` or `documents` have rows. To re-seed, run `yarn db:reset` first.
 
 ## 5. Run the server
 
@@ -98,6 +116,21 @@ curl -s http://localhost:4000/health
 # {"status":"ok","database":"ok"}
 ```
 
+### Logs
+
+The server prints a line when each request starts (`→`) and when it ends (`←`). Each request gets a short id, and the SQL queries it runs carry the same id:
+
+```
+00:05:23.509 [56c4581c] → POST /graphql
+00:05:23.599 [56c4581c]   prisma 15.1ms DELETE FROM "public"."units" WHERE ...
+00:05:23.603 [56c4581c] ← 200 POST /graphql 95ms user=mock-user mutation { deleteUnit } NOT_FOUND "Record not found."
+```
+
+- **End line:** HTTP status, time taken, and the user id (or `anonymous`). For GraphQL it also shows the operation type, its name (if any) and root fields, then `ok` or each error's code and message.
+- **Not logged:** request variables, response data, tokens, and SQL parameters (only the `$1` placeholders).
+- **Unexpected errors** (`INTERNAL_SERVER_ERROR`) also print their stack trace.
+- **Fewer lines:** set `LOG_DB_QUERIES=false` to hide the SQL. Prisma warnings are always shown.
+
 ## 6. Using the API with curl
 
 Every GraphQL request is a `POST` to `/graphql` with a JSON body `{"query": "...", "variables": {...}}`.
@@ -110,30 +143,44 @@ Set a shortcut for this shell session:
 API=http://localhost:4000/graphql
 ```
 
+### Log in first
+
+Everything except `login`, `announcements` and `announcement` needs a token, sent as `Authorization: Bearer <token>`.
+Without one, the API answers `401` with error code `UNAUTHENTICATED`.
+
+```bash
+TOKEN=$(curl -s $API -H 'Content-Type: application/json' \
+  -d '{ "query": "mutation { login(email: \"you@example.com\") { token } }" }' | jq -r .data.login.token)
+```
+
+In local development any email logs in as the mock user. The token expires after `MOCK_TOKEN_TTL_SECONDS` (1 hour by default); log in again to get a new one.
+To log out, just discard the token.
+
 ### Read
 
 ```bash
-# Who am I? (the mock user until OAuth is connected)
-curl -s $API -H 'Content-Type: application/json' -d '{ "query": "{ me { id name email isAdmin } }" }' | jq
-# {"data":{"me":{"id":"mock-user","name":"Royal Palm Resident","email":"resident@example.com","isAdmin":true}}}
+# Who am I?
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{ "query": "{ me { id name email isAdmin } }" }' | jq
+# {"data":{"me":{"id":"mock-user","name":"Juan D Sierra","email":"baolwen@gmail.com","isAdmin":true}}}
 
-# All units with their owners and residents
-curl -s $API -H 'Content-Type: application/json' -d '{
-  "query": "{ units { number floor owners { ownerSince person { name email } } residents { residentSince isOwner person { name } } } }"
+# All units with their owners, tenants and everyone living there.
+# Owners and residents carry the person's name, email and phone directly (no need to go through person).
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
+  "query": "{ units { number floor owners { name email phone isResident } tenants { name email phone } residents { name type isOwner } balanceCents } }"
 }' | jq
 
 # One unit by number
-curl -s $API -H 'Content-Type: application/json' -d '{
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
   "query": "query ($number: String!) { unit(number: $number) { id number floor } }",
   "variables": { "number": "101" }
 }' | jq
 
-# Announcements (newest first) and documents grouped by folder
-curl -s $API -H 'Content-Type: application/json' \
-  -d '{ "query": "{ announcements { id date title body } documentFolders { name documents { kind title url } } }" }' | jq
+# Announcements (newest first) and generic documents grouped by path
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" \
+  -d '{ "query": "{ announcements { id date title body } documentFolders { path name documents { kind title url } } }" }' | jq
 
 # People and user accounts
-curl -s $API -H 'Content-Type: application/json' \
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" \
   -d '{ "query": "{ people { id name email phone } users { id email person { name } } }" }' | jq
 ```
 
@@ -143,44 +190,67 @@ The mutations return the new record. Use its `id` in the next calls.
 
 ```bash
 # A unit
-curl -s $API -H 'Content-Type: application/json' -d '{
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
   "query": "mutation ($input: CreateUnitInput!) { createUnit(input: $input) { id number floor } }",
   "variables": { "input": { "number": "101", "floor": 1 } }
 }' | jq
 
 # A person
-curl -s $API -H 'Content-Type: application/json' -d '{
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
   "query": "mutation ($input: CreatePersonInput!) { createPerson(input: $input) { id name } }",
   "variables": { "input": { "name": "Jane Doe", "email": "jane@example.com", "phone": "(305) 555-0100" } }
 }' | jq
 
 # Make the person an owner, then also a resident, of the unit (use the ids returned above)
-curl -s $API -H 'Content-Type: application/json' -d '{
-  "query": "mutation ($input: AddUnitOwnerInput!) { addUnitOwner(input: $input) { id ownerSince } }",
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
+  "query": "mutation ($input: AddUnitOwnerInput!) { addUnitOwner(input: $input) { id name ownerSince } }",
   "variables": { "input": { "unitId": "<unit id>", "personId": "<person id>", "ownerSince": "2020-01-15" } }
 }' | jq
 
-curl -s $API -H 'Content-Type: application/json' -d '{
-  "query": "mutation ($input: AddUnitResidentInput!) { addUnitResident(input: $input) { id residentSince isOwner } }",
-  "variables": { "input": { "unitId": "<unit id>", "personId": "<person id>", "residentSince": "2020-02-01" } }
+# Or create the person in the same step: give "person" instead of "personId"
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
+  "query": "mutation ($input: AddUnitResidentInput!) { addUnitResident(input: $input) { id personId name type } }",
+  "variables": { "input": { "unitId": "<unit id>", "type": "TENANT", "person": { "name": "John Roe", "phone": "(305) 555-0123" } } }
+}' | jq
+
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
+  "query": "mutation ($input: AddUnitResidentInput!) { addUnitResident(input: $input) { id residentSince type isOwner } }",
+  "variables": { "input": { "unitId": "<unit id>", "personId": "<person id>", "residentSince": "2020-02-01", "type": "OWNER" } }
+}' | jq
+
+# A charge on the unit's ledger, then a payment toward it (amounts are in cents)
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
+  "query": "mutation ($input: CreateUnitTransactionInput!) { createUnitTransaction(input: $input) { id kind amountCents } }",
+  "variables": { "input": { "unitId": "<unit id>", "kind": "CHARGE", "category": "MAINTENANCE", "amountCents": 25000, "date": "2027-01-01", "dueDate": "2027-01-15", "description": "January maintenance" } }
+}' | jq
+
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
+  "query": "mutation ($input: CreateUnitTransactionInput!) { createUnitTransaction(input: $input) { id appliesTo { description } unit { balanceCents } } }",
+  "variables": { "input": { "unitId": "<unit id>", "kind": "PAYMENT", "amountCents": 25000, "date": "2027-01-10", "paidBy": "Jane Doe", "method": "CHECK", "reference": "1001", "appliesToId": "<charge id>" } }
 }' | jq
 
 # A user account linked to the person
-curl -s $API -H 'Content-Type: application/json' -d '{
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
   "query": "mutation ($input: CreateUserInput!) { createUser(input: $input) { id email person { name } } }",
   "variables": { "input": { "email": "jane@example.com", "name": "Jane Doe", "isAdmin": false, "personId": "<person id>" } }
 }' | jq
 
 # An announcement
-curl -s $API -H 'Content-Type: application/json' -d '{
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
   "query": "mutation ($input: CreateAnnouncementInput!) { createAnnouncement(input: $input) { id date title } }",
   "variables": { "input": { "date": "2027-01-14", "title": "Board Meeting", "body": "Monthly board meeting at 7:00 PM." } }
 }' | jq
 
-# A document (kind FILE for a PDF, LINK for an external page)
-curl -s $API -H 'Content-Type: application/json' -d '{
-  "query": "mutation ($input: CreateDocumentInput!) { createDocument(input: $input) { id folder kind title url } }",
-  "variables": { "input": { "folder": "Bylaws", "kind": "FILE", "title": "Bylaws", "url": "/docs/bylaws/bylaws.pdf", "sortOrder": 1 } }
+# A generic document (kind FILE for a PDF, LINK for an external page)
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
+  "query": "mutation ($input: CreateDocumentInput!) { createDocument(input: $input) { id namespacePrefix folderName kind title url } }",
+  "variables": { "input": { "namespacePrefix": "bylaws", "kind": "FILE", "title": "Bylaws", "url": "/docs/bylaws/bylaws.pdf", "sortOrder": 1 } }
+}' | jq
+
+# A document that belongs to a unit (resourceType PERSON + a person id for a person)
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
+  "query": "mutation ($input: CreateDocumentInput!) { createDocument(input: $input) { id unit { number } } }",
+  "variables": { "input": { "namespacePrefix": "leases", "kind": "FILE", "title": "Lease 2027", "url": "/docs/leases/101-2027.pdf", "resourceType": "UNIT", "resourceId": "<unit id>" } }
 }' | jq
 ```
 
@@ -189,12 +259,12 @@ curl -s $API -H 'Content-Type: application/json' -d '{
 Updates change only the fields you send. Sending `null` clears an optional field (e.g. `phone`); required fields can't be set to `null`.
 
 ```bash
-curl -s $API -H 'Content-Type: application/json' -d '{
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
   "query": "mutation ($id: ID!, $input: UpdatePersonInput!) { updatePerson(id: $id, input: $input) { id name phone } }",
   "variables": { "id": "<person id>", "input": { "phone": "(305) 555-0199" } }
 }' | jq
 
-curl -s $API -H 'Content-Type: application/json' -d '{
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
   "query": "mutation ($id: ID!) { deleteAnnouncement(id: $id) { id title } }",
   "variables": { "id": "<announcement id>" }
 }' | jq
@@ -206,13 +276,15 @@ Deleting a unit or person also deletes their ownership and residence records. De
 
 | Model | Queries | Mutations |
 |---|---|---|
-| User | `me`, `users`, `user(id)` | `createUser`, `updateUser`, `deleteUser` |
+| Auth | `me` | `login` |
+| User | `users`, `user(id)` | `createUser`, `updateUser`, `deleteUser` |
 | Person | `people`, `person(id)` | `createPerson`, `updatePerson`, `deletePerson` |
 | Unit | `units(floor)`, `unit(number)` | `createUnit`, `updateUnit`, `deleteUnit` |
 | Unit owner | via `Unit.owners` / `Person.ownerships` | `addUnitOwner`, `updateUnitOwner`, `removeUnitOwner` |
 | Unit resident | via `Unit.residents` / `Person.residences` | `addUnitResident`, `updateUnitResident`, `removeUnitResident` |
+| Unit ledger | `Unit.balanceCents`, `Unit.transactions`, `unitTransaction(id)` | `createUnitTransaction`, `updateUnitTransaction`, `deleteUnitTransaction` |
 | Announcement | `announcements`, `announcement(id)` | `createAnnouncement`, `updateAnnouncement`, `deleteAnnouncement` |
-| Document | `documents(folder)`, `document(id)`, `documentFolders` | `createDocument`, `updateDocument`, `deleteDocument` |
+| Document | `documents(namespacePrefix)`, `document(id)`, `documentFolders(namespacePrefix)`, `Unit.documents`, `Person.documents` | `createDocument`, `updateDocument`, `deleteDocument`, `addDocumentSection`, `updateDocumentSection`, `removeDocumentSection` |
 
 The full schema with descriptions is in [`src/graphql/schema.graphql`](src/graphql/schema.graphql). Apollo Sandbox at http://localhost:4000/graphql lets you browse it and build queries in the browser.
 
@@ -220,10 +292,11 @@ Errors come back in `errors[].extensions.code`:
 
 | Code | When |
 |---|---|
-| `BAD_USER_INPUT` | An invalid value passed in `variables` (e.g. date `2027-02-30`), an id that isn't a UUID, a referenced unit or person that doesn't exist, or `null` for a required field |
+| `UNAUTHENTICATED` (HTTP 401) | No token, an invalid token, or an expired one. The whole request is rejected |
+| `BAD_USER_INPUT` | An invalid value passed in `variables` (e.g. date `2027-02-30`), an id that isn't a UUID, a referenced unit or person that doesn't exist, `null` for a required field, an amount of 0 or less, or a ledger entry that applies to itself or to another unit's entry |
 | `GRAPHQL_VALIDATION_FAILED` | The same kind of invalid value written straight into the query text instead of passed as a variable |
 | `NOT_FOUND` | Update or delete of a record that doesn't exist |
-| `CONFLICT` | Duplicate unit number, user email, or owner/resident link |
+| `CONFLICT` | Duplicate unit number, user email, or owner/resident link; deleting a unit that still has ledger entries or documents, or a person that still has documents |
 
 Outside production, errors also include a `stacktrace` for debugging.
 
@@ -269,7 +342,9 @@ SELECT date, title FROM announcements ORDER BY date DESC LIMIT 5;
 
 ```
 users ──(0..1)── people ──< unit_owners    >── units
-                        └─< unit_residents >──┘
+                   │    └─< unit_residents >──┘   │
+                   └─(person)──< unit_transactions >┘
+                                  └─ applies_to → another unit_transactions row
 announcements            documents
 ```
 
@@ -279,27 +354,50 @@ announcements            documents
 | `people` | `name`, `email`, `phone`, `photo_url` |
 | `units` | `number` (unique, e.g. "101"), `floor` |
 | `unit_owners` | `unit_id`, `person_id`, `owner_since`; one row per (unit, person) |
-| `unit_residents` | `unit_id`, `person_id`, `resident_since`; one row per (unit, person) |
+| `unit_residents` | `unit_id`, `person_id`, `resident_since`, `type` (`OWNER` / `TENANT` / `OTHER`); one row per (unit, person) |
+| `unit_transactions` | `unit_id`, `kind` (`CHARGE` / `PAYMENT`), `category`, `amount_cents`, `date`, `year` (generated), `due_date`, `description`, `notes`, `person_id`, `paid_by`, `method`, `reference`, `applies_to_id` (another entry of the same unit) |
 | `announcements` | `date`, `title`, `body` |
-| `documents` | `folder`, `kind` (`FILE` / `LINK`), `title`, `description`, `url`, `sort_order` |
+| `documents` | `namespace_prefix` (indexed slug path), `kind` (`FILE` / `LINK`), `title`, `description`, `url`, `sort_order`, `resource_type` (`UNIT` / `PERSON`), `resource_id` |
+| `document_sections` | `document_id`, `label` (e.g. "§ 718.111"), `title`, `url`, `sort_order`; deleted with their document |
 
 Every table has a UUID `id`, `created_at` and `updated_at`. A resident's `isOwner` field in GraphQL is worked out from `unit_owners`; it isn't stored.
 
+**Ledger:** each unit has a ledger of charges and payments. Amounts are positive whole cents, and `kind` says which way they count. `Unit.balanceCents` is charges minus payments, worked out each time and never stored (positive means the unit owes money). An entry can point to the entry it applies to (`appliesToId`, e.g. a payment toward a specific charge). Deleting that entry clears the pointer but keeps the payment. A unit with ledger entries can't be deleted. A charge always belongs to the unit, but can also be tied to a person (`personId`), e.g. the resident who owes a violation fine. `Unit.transactions(personId: ...)` lists one person's entries, e.g. for one co-owner. Deleting the person keeps the entries, with `person` cleared. `paidBy` is plain text, because the payer may not be in the system. `year` is computed by the database from `date` and indexed: `Unit.transactions(year: 2027)`.
+
+**Documents:**
+- **Path:** each document has one path, `namespacePrefix`: lowercase slugs joined by `/`, e.g. `bylaws` or `bylaws/amendments`. Many documents can share a path. Folder names come from the last segment (`sublease-templates` → "Sublease Templates"). Asking for `bylaws` also returns `bylaws/amendments`, but not `bylaws-old`.
+- **Owner:** a document is generic (no resource), or belongs to one unit or one person (`resourceType` + `resourceId`). Only generic documents appear in `documents` and `documentFolders`. A unit's or person's documents appear under `Unit.documents` / `Person.documents`.
+- **No foreign key:** `resourceId` points to a unit or a person depending on `resourceType`, so the database can't check it. The API checks the record exists, and refuses to delete a unit or person that still has documents (`CONFLICT`).
+- **Sections:** a document can list links to its parts, e.g. the sections of a statute (`label` "§ 718.111", `title` "The association"). Read them with `Document.sections`, in `sortOrder`. Create them with the document (`sections` in `createDocument`) or one at a time (`addDocumentSection`).
+
 ## 9. Authentication
 
-Authentication lives in its own module, [`src/auth/`](src/auth):
+The API uses Bearer tokens. Until Cognito is connected, the API issues its own mock tokens.
 
-- `authService.ts`: the `AuthService` interface (`authenticate(req) → user | null`) and the current `mockAuthService`, which treats every request as `MOCK_USER`:
-  ```json
-  { "id": "mock-user", "name": "Royal Palm Resident", "email": "resident@example.com", "isAdmin": true }
-  ```
-  These are the same values as the frontend's mock login. The mock user isn't a row in the `users` table.
-- `middleware.ts`: runs the service on every request and stores the result in `res.locals.currentUser`, which becomes `currentUser` in the GraphQL context.
-- `router.ts`: the `/auth` routes. OAuth login, callback and logout go here.
+**Flow for a client (e.g. the frontend):**
+1. `mutation { login(email: "...") { token expiresAt user { id name email isAdmin } } }`
+2. Send `Authorization: Bearer <token>` on every request.
+3. On `UNAUTHENTICATED` (expired or invalid token), treat the user as logged out.
+4. Log out by discarding the token. The API keeps no session.
 
-The GraphQL `me` query returns this user as a `CurrentUser { id name email isAdmin }`, and `GET /auth/me` returns `{"user": {...}}`.
+**The mock:** any email logs in as the same test user. It isn't a row in the `users` table.
 
-**Right now nothing is protected:** `isAdmin` is reported but not checked, and every query and mutation is open. Don't expose this server publicly until OAuth is connected. To connect it, write an `AuthService` that verifies the provider's token and maps it to a `users` row, then pass it to `createApp()` in `src/server.ts`.
+```json
+{ "id": "mock-user", "name": "Juan D Sierra", "email": "baolwen@gmail.com", "isAdmin": true }
+```
+
+The token is a JWT signed with `MOCK_AUTH_SECRET` (HS256) that expires after `MOCK_TOKEN_TTL_SECONDS`.
+
+**What's protected:** every query and mutation except `login`, `announcements` and `announcement` (the home page shows announcements to logged-out visitors). Schema introspection also stays open so Apollo Sandbox works. `isAdmin` is reported but not checked yet.
+
+**The module, [`src/auth/`](src/auth):**
+- `authService.ts`: the `AuthService` interface. `authenticate(req)` returns the user for the request's Bearer token, or null. `login(email)` is optional, because only the mock issues its own tokens.
+- `mockAuthService.ts`: the mock implementation (`MOCK_USER`, signing and verifying the JWT).
+- `middleware.ts`: runs `authenticate` on every request and stores the result in `res.locals.currentUser`, which becomes `currentUser` in the GraphQL context.
+- `router.ts`: `GET /auth/me` (200 with the user, or 401).
+- [`src/graphql/authPlugin.ts`](src/graphql/authPlugin.ts) rejects operations that need a token.
+
+**Switching to Cognito:** write a `CognitoAuthService` whose `authenticate` verifies Cognito's JWT and maps it to a `users` row, with no `login`. Then use it in `src/server.ts`. The `login` mutation then returns `FORBIDDEN`, because the frontend signs in with Cognito directly.
 
 ## 10. Changing the schema
 
@@ -308,21 +406,42 @@ The GraphQL `me` query returns this user as a `CurrentUser { id name email isAdm
 | `prisma/schema.prisma` (database) | `yarn db:push` (or `yarn db:reset` to start over): syncs the database and regenerates the Prisma client |
 | `src/graphql/schema.graphql` (API) | `yarn codegen`: regenerates the resolver types in `src/graphql/generated/` |
 
+Some things Prisma can't define go in [`prisma/sql/post-push.sql`](prisma/sql/post-push.sql), which `yarn db:push` and `yarn db:reset` run after every sync:
+- **Generated columns,** like `unit_transactions.year`. The Prisma schema declares them with `@default(dbgenerated())`, and the SQL turns them into real generated columns.
+- **Check constraints:** `documents` needs `resource_type` and `resource_id` both set or both empty, and its path must be in slug format.
+
+The file is safe to run repeatedly. Add new ones the same way.
+
 The generated folders are git-ignored and are rebuilt on `yarn install`.
 
-## 11. Scripts
+## 11. Tests
+
+```bash
+yarn test         # run all tests once
+yarn test:watch   # re-run on file changes
+```
+
+- **What:** [Vitest](https://vitest.dev) unit tests for every resolver, the Date/DateTime scalars, the error mapping, the balance calculation and the documents batch loader. They sit next to the code as `*.test.ts`.
+- **No database:** Prisma is replaced by a fake client (`mockPrisma()` in [`src/test/helpers.ts`](src/test/helpers.ts)). The tests check which queries a resolver makes, how it validates input, and which GraphQL error codes it returns.
+  - They don't cover real SQL, constraints or the generated `year` column. Those were checked manually against the database (see the plan's Verification section).
+- **Writing a test:** see the existing files, e.g. `src/graphql/resolvers/units.test.ts`. Call a resolver with `run(resolver, parent, args, mockContext(prisma))`, and check errors with `expectGraphQLError(promise, 'BAD_USER_INPUT')`.
+- **`yarn validate` also runs the tests.**
+
+## 12. Scripts
 
 | Script | What it does |
 |---|---|
 | `yarn dev` / `yarn start` | Run the server, with or without file watching |
-| `yarn db:push` | Sync the database to `prisma/schema.prisma` |
+| `yarn db:push` | Sync the database to `prisma/schema.prisma`, then apply `prisma/sql/post-push.sql` |
 | `yarn db:reset` | Drop all tables and data, then recreate them from the schema |
+| `yarn test` / `yarn test:watch` | Run the unit tests (section 11) |
+| `yarn db:seed:local` / `yarn db:seed <file>` | Load seed data into an empty database (section 4) |
 | `yarn db:psql` | psql on `DATABASE_URL` |
 | `yarn db:studio` | Prisma Studio |
 | `yarn generate` | Regenerate the Prisma client and GraphQL types |
-| `yarn validate` | Type check, lint and Prettier check. Run before committing. |
+| `yarn validate` | Type check, lint, Prettier check and tests. Run before committing. |
 
-## 12. Project structure
+## 13. Project structure
 
 ```
 initial-plan/
@@ -331,18 +450,32 @@ prisma/
   schema.prisma          database models (single schema, no migrations yet)
 prisma7.config.ts        Prisma CLI config (loads .env)
 codegen.ts               GraphQL Code Generator config
+vitest.config.ts         test runner config
 scripts/psql.ts          `yarn db:psql`
+scripts/seed.ts          `yarn db:seed` (section 4)
+seeds/                   committed sample seed data (empty for now)
+local-seeds/             real seed data (git-ignored)
+data-assets/             real source files: directory, PDFs (git-ignored)
+storage/files/           files served at /files (git-ignored)
 src/
   server.ts              entry point: starts HTTP server, handles shutdown
-  app.ts                 Express app: CORS, JSON, auth, /health, /auth, /graphql
+  app.ts                 Express app: CORS, JSON, auth, /health, /auth, /files, /graphql
   config/env.ts          reads and checks environment variables
   db/prisma.ts           Prisma client (pg driver adapter)
   auth/                  authentication module (see section 9)
+  logging/requestLogger.ts  request log lines and request ids (see section 5)
+  ledger/balance.ts      unit balance calculation
+  test/helpers.ts        test helpers: mock Prisma client, context, run()
+  **/*.test.ts           unit tests next to the code they test (section 11)
+  types/express.d.ts     type of res.locals (currentUser, requestLog)
   graphql/
     schema.graphql       GraphQL schema (source of truth for the API)
     schema.ts            builds the executable schema
     context.ts           per-request context type
     errors.ts            error formatting (Prisma error → GraphQL error codes)
+    authPlugin.ts        rejects operations that need a token
+    loggingPlugin.ts     adds the operation and its result to the request log
+    documentsByResource.ts  batches Unit.documents / Person.documents lookups
     resolvers/           one file per area + custom Date/DateTime scalars
     generated/           resolver types (generated, git-ignored)
   generated/prisma/      Prisma client (generated, git-ignored)
@@ -350,6 +483,7 @@ src/
 
 ## Deployment notes
 
+- The server won't start with `NODE_ENV=production` until a real auth provider (Cognito) replaces the mock.
 - Set `NODE_ENV=production`, `DATABASE_URL` (the hosted Postgres) and `CORS_ORIGINS` (the site's URL).
 - Run `yarn install --frozen-lockfile`, then `yarn start`.
 - Before the first real data goes in, create a baseline migration from the schema and use `prisma migrate deploy` in production from then on.

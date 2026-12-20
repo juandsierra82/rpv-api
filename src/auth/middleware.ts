@@ -15,3 +15,12 @@ export function authenticate(service: AuthService): RequestHandler {
     )
   }
 }
+
+/** Rejects the request with 401 unless the auth middleware found a valid user. */
+export const requireUser: RequestHandler = (_req, res, next) => {
+  if (res.locals.currentUser) {
+    next()
+    return
+  }
+  res.status(401).json({ error: 'Authentication required.' })
+}

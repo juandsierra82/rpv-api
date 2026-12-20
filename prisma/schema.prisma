@@ -33,64 +33,137 @@ model User {
 
 /// A human being: owner, resident or both. Contact info is optional.
 model Person {
-  id         String         @id @default(uuid()) @db.Uuid
-  name       String
-  email      String?
-  phone      String?
-  photoUrl   String?        @map("photo_url")
-  user       User?
-  ownerships UnitOwner[]
-  residences UnitResident[]
-  createdAt  DateTime       @default(now()) @map("created_at")
-  updatedAt  DateTime       @updatedAt @map("updated_at")
+  id           String            @id @default(uuid()) @db.Uuid
+  name         String
+  email        String?
+  phone        String?
+  photoUrl     String?           @map("photo_url")
+  user         User?
+  ownerships   UnitOwner[]
+  residences   UnitResident[]
+  transactions UnitTransaction[]
+  createdAt    DateTime          @default(now()) @map("created_at")
+  updatedAt    DateTime          @updatedAt @map("updated_at")
 
   @@map("people")
 }
 
 model Unit {
-  id        String         @id @default(uuid()) @db.Uuid
+  id           String            @id @default(uuid()) @db.Uuid
   /// Unit number as shown on the door, e.g. "101".
-  number    String         @unique
-  floor     Int
-  owners    UnitOwner[]
-  residents UnitResident[]
-  createdAt DateTime       @default(now()) @map("created_at")
-  updatedAt DateTime       @updatedAt @map("updated_at")
+  number       String            @unique
+  floor        Int
+  owners       UnitOwner[]
+  residents    UnitResident[]
+  transactions UnitTransaction[]
+  createdAt    DateTime          @default(now()) @map("created_at")
+  updatedAt    DateTime          @updatedAt @map("updated_at")
 
   @@index([floor])
   @@map("units")
 }
 
-/// Link table: a person owns a unit since a date.
+/// Link table: a person owns a unit, since a date when known.
 model UnitOwner {
-  id         String   @id @default(uuid()) @db.Uuid
-  unitId     String   @map("unit_id") @db.Uuid
-  unit       Unit     @relation(fields: [unitId], references: [id], onDelete: Cascade)
-  personId   String   @map("person_id") @db.Uuid
-  person     Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
-  ownerSince DateTime @map("owner_since") @db.Date
-  createdAt  DateTime @default(now()) @map("created_at")
-  updatedAt  DateTime @updatedAt @map("updated_at")
+  id         String    @id @default(uuid()) @db.Uuid
+  unitId     String    @map("unit_id") @db.Uuid
+  unit       Unit      @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  personId   String    @map("person_id") @db.Uuid
+  person     Person    @relation(fields: [personId], references: [id], onDelete: Cascade)
+  ownerSince DateTime? @map("owner_since") @db.Date
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
 
   @@unique([unitId, personId])
   @@index([personId])
   @@map("unit_owners")
 }
 
-/// Link table: a person lives in a unit since a date.
+enum ResidentType {
+  OWNER
+  TENANT
+  /// Lives in the unit without owning or renting it, e.g. a family member.
+  OTHER
+}
+
+/// Link table: a person lives in a unit, since a date when known.
 model UnitResident {
-  id            String   @id @default(uuid()) @db.Uuid
-  unitId        String   @map("unit_id") @db.Uuid
-  unit          Unit     @relation(fields: [unitId], references: [id], onDelete: Cascade)
-  personId      String   @map("person_id") @db.Uuid
-  person        Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
-  residentSince DateTime @map("resident_since") @db.Date
-  createdAt     DateTime @default(now()) @map("created_at")
-  updatedAt     DateTime @updatedAt @map("updated_at")
+  id            String       @id @default(uuid()) @db.Uuid
+  unitId        String       @map("unit_id") @db.Uuid
+  unit          Unit         @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  personId      String       @map("person_id") @db.Uuid
+  person        Person       @relation(fields: [personId], references: [id], onDelete: Cascade)
+  residentSince DateTime?    @map("resident_since") @db.Date
+  type          ResidentType
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
 
   @@unique([unitId, personId])
   @@index([personId])
   @@map("unit_residents")
+}
+
+enum TransactionKind {
+  /// Money owed by the unit.
+  CHARGE
+  /// Money paid toward the unit's balance.
+  PAYMENT
+}
+
+enum TransactionCategory {
+  MAINTENANCE
+  SPECIAL_ASSESSMENT
+  LATE_FEE
+  OTHER
+}
+
+enum PaymentMethod {
+  CHECK
+  ACH
+  CARD
+  OTHER
+}
+
+/// One entry in a unit's ledger. The balance is charges minus payments, worked out, not stored.
+model UnitTransaction {
+  id          String               @id @default(uuid()) @db.Uuid
+  unitId      String               @map("unit_id") @db.Uuid
+  /// Restrict: a unit with ledger entries can't be deleted, so financial history isn't lost.
+  unit        Unit                 @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  kind        TransactionKind
+  category    TransactionCategory?
+  /// Always positive; `kind` says whether it adds to or reduces the balance.
+  amountCents Int                  @map("amount_cents")
+  /// When the charge was posted or the payment received.
+  date        DateTime             @db.Date
+  /// Year of `date`, computed by the database (a generated column; see prisma/sql/post-push.sql). Read-only.
+  year        Int                  @default(dbgenerated())
+  /// Charges only.
+  dueDate     DateTime?            @map("due_date") @db.Date
+  description String?
+  notes       String?
+  /// The person the entry is tied to, e.g. who is responsible for a violation fine. The unit still owes it.
+  personId    String?              @map("person_id") @db.Uuid
+  person      Person?              @relation(fields: [personId], references: [id], onDelete: SetNull)
+  /// Payments only: who paid, as plain text (the payer may not be in the system).
+  paidBy      String?              @map("paid_by")
+  /// Payments only.
+  method      PaymentMethod?
+  /// Payments only: check number or other reference.
+  reference   String?
+  /// The entry this one applies to, e.g. the charge a payment pays. Same unit only.
+  appliesToId String?              @map("applies_to_id") @db.Uuid
+  appliesTo   UnitTransaction?     @relation("AppliesTo", fields: [appliesToId], references: [id], onDelete: SetNull)
+  appliedBy   UnitTransaction[]    @relation("AppliesTo")
+  createdAt   DateTime             @default(now()) @map("created_at")
+  updatedAt   DateTime             @updatedAt @map("updated_at")
+
+  @@index([unitId, date])
+  @@index([unitId, year])
+  @@index([year])
+  @@index([personId])
+  @@index([appliesToId])
+  @@map("unit_transactions")
 }
 
 model Announcement {
@@ -110,20 +183,51 @@ enum DocumentKind {
   LINK
 }
 
+enum DocumentResourceType {
+  UNIT
+  PERSON
+}
+
 /// A document entry: a file (PDF) or an external link. Only metadata and the URL are stored.
 model Document {
-  id          String       @id @default(uuid()) @db.Uuid
-  /// Folder the document is grouped under, e.g. "Bylaws".
-  folder      String
-  kind        DocumentKind
-  title       String
-  description String?
-  url         String
-  /// Order within the folder (ascending).
-  sortOrder   Int          @default(0) @map("sort_order")
-  createdAt   DateTime     @default(now()) @map("created_at")
-  updatedAt   DateTime     @updatedAt @map("updated_at")
+  id              String                @id @default(uuid()) @db.Uuid
+  /// Slug path the document is filed under, e.g. "bylaws/amendments". Many documents share a path;
+  /// folder names are derived from it. Format enforced in prisma/sql/post-push.sql.
+  namespacePrefix String                @map("namespace_prefix")
+  kind            DocumentKind
+  title           String
+  description     String?
+  url             String
+  /// Order within the path (ascending).
+  sortOrder       Int                   @default(0) @map("sort_order")
+  /// The unit or person the document belongs to; both null for a generic document.
+  /// Polymorphic, so no foreign key: the API checks the record exists and blocks deleting it.
+  resourceType    DocumentResourceType? @map("resource_type")
+  resourceId      String?               @map("resource_id") @db.Uuid
+  createdAt       DateTime              @default(now()) @map("created_at")
+  updatedAt       DateTime              @updatedAt @map("updated_at")
 
-  @@index([folder, sortOrder])
+  sections DocumentSection[]
+
+  @@index([namespacePrefix, sortOrder])
+  @@index([resourceType, resourceId])
   @@map("documents")
+}
+
+/// A link to part of a document, e.g. a section of a statute ("§ 718.111", "The association").
+model DocumentSection {
+  id         String   @id @default(uuid()) @db.Uuid
+  documentId String   @map("document_id") @db.Uuid
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  /// Short reference shown before the title, e.g. "§ 718.111".
+  label      String
+  title      String
+  url        String
+  /// Order within the document (ascending).
+  sortOrder  Int      @default(0) @map("sort_order")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@index([documentId, sortOrder])
+  @@map("document_sections")
 }

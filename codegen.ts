@@ -19,8 +19,12 @@ const config: CodegenConfig = {
           Unit: '../../generated/prisma/client.ts#Unit as UnitModel',
           UnitOwner: '../../generated/prisma/client.ts#UnitOwner as UnitOwnerModel',
           UnitResident: '../../generated/prisma/client.ts#UnitResident as UnitResidentModel',
+          UnitTransaction:
+            '../../generated/prisma/client.ts#UnitTransaction as UnitTransactionModel',
           Announcement: '../../generated/prisma/client.ts#Announcement as AnnouncementModel',
           Document: '../../generated/prisma/client.ts#Document as DocumentModel',
+          DocumentSection:
+            '../../generated/prisma/client.ts#DocumentSection as DocumentSectionModel',
         },
         scalars: {
           Date: { input: 'Date', output: 'Date | string' },

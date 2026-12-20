@@ -13,6 +13,39 @@ enum DocumentKind {
   LINK
 }
 
+enum DocumentResourceType {
+  UNIT
+  PERSON
+}
+
+enum ResidentType {
+  OWNER
+  TENANT
+  "Lives in the unit without owning or renting it, e.g. a family member."
+  OTHER
+}
+
+enum TransactionKind {
+  "Money owed by the unit."
+  CHARGE
+  "Money paid toward the unit's balance."
+  PAYMENT
+}
+
+enum TransactionCategory {
+  MAINTENANCE
+  SPECIAL_ASSESSMENT
+  LATE_FEE
+  OTHER
+}
+
+enum PaymentMethod {
+  CHECK
+  ACH
+  CARD
+  OTHER
+}
+
 """
 The user making the request, as reported by the auth service.
 Until OAuth is connected this is always the mock user.
@@ -44,6 +77,8 @@ type Person {
   user: User
   ownerships: [UnitOwner!]!
   residences: [UnitResident!]!
+  "Documents that belong to this person, ordered by path."
+  documents: [Document!]!
   createdAt: DateTime!
   updatedAt: DateTime!
 }
@@ -53,25 +88,87 @@ type Unit {
   number: String!
   floor: Int!
   owners: [UnitOwner!]!
+  "Everyone who lives in the unit: owners, tenants and others."
   residents: [UnitResident!]!
+  "Residents whose type is TENANT."
+  tenants: [UnitResident!]!
+  "Charges minus payments, in cents. Positive means the unit owes money."
+  balanceCents: Int!
+  "Ledger entries, newest first. Optionally only one year's, or only those tied to one person."
+  transactions(year: Int, personId: ID): [UnitTransaction!]!
+  "Documents that belong to this unit, ordered by path."
+  documents: [Document!]!
   createdAt: DateTime!
   updatedAt: DateTime!
 }
 
+"An owner of a unit. The person's details are on the record itself, so clients don't need to go through person."
 type UnitOwner {
+  "The ownership record's id (use it with updateUnitOwner / removeUnitOwner)."
   id: ID!
+  personId: ID!
+  name: String!
+  email: String
+  phone: String
+  photoUrl: String
+  unitId: ID!
+  unitNumber: String!
+  ownerSince: Date
+  "True when this owner also lives in the unit."
+  isResident: Boolean!
   unit: Unit!
   person: Person!
-  ownerSince: Date!
 }
 
+"Someone who lives in a unit (owner, tenant or other). The person's details are on the record itself."
 type UnitResident {
+  "The residence record's id (use it with updateUnitResident / removeUnitResident)."
   id: ID!
+  personId: ID!
+  name: String!
+  email: String
+  phone: String
+  photoUrl: String
+  unitId: ID!
+  unitNumber: String!
+  residentSince: Date
+  type: ResidentType!
+  "True when this resident also owns the unit (worked out from the ownership records, not stored)."
+  isOwner: Boolean!
   unit: Unit!
   person: Person!
-  residentSince: Date!
-  "True when this resident also owns the unit (worked out, not stored)."
-  isOwner: Boolean!
+}
+
+"One entry in a unit's ledger."
+type UnitTransaction {
+  id: ID!
+  unit: Unit!
+  kind: TransactionKind!
+  category: TransactionCategory
+  "Always positive; kind says whether it adds to or reduces the balance."
+  amountCents: Int!
+  "When the charge was posted or the payment received."
+  date: Date!
+  "Charges only."
+  dueDate: Date
+  description: String
+  notes: String
+  "Year of date, computed by the database."
+  year: Int!
+  "The person the entry is tied to, e.g. who is responsible for a violation fine. The unit still owes it."
+  person: Person
+  "Payments only: who paid, as plain text (the payer may not be in the system)."
+  paidBy: String
+  "Payments only."
+  method: PaymentMethod
+  "Payments only: check number or other reference."
+  reference: String
+  "The entry this one applies to, e.g. the charge a payment pays."
+  appliesTo: UnitTransaction
+  "Entries that apply to this one, e.g. the payments made toward a charge."
+  appliedBy: [UnitTransaction!]!
+  createdAt: DateTime!
+  updatedAt: DateTime!
 }
 
 type Announcement {
@@ -85,24 +182,50 @@ type Announcement {
 
 type Document {
   id: ID!
-  folder: String!
+  "Slug path the document is filed under, e.g. \"bylaws/amendments\". Many documents share a path."
+  namespacePrefix: String!
+  "Display name of the path's last segment, e.g. \"sublease-templates\" → \"Sublease Templates\"."
+  folderName: String!
   kind: DocumentKind!
   title: String!
   description: String
   url: String!
   sortOrder: Int!
+  "The unit or person the document belongs to. Both null for a generic document."
+  resourceType: DocumentResourceType
+  resourceId: ID
+  "Set when resourceType is UNIT."
+  unit: Unit
+  "Set when resourceType is PERSON."
+  person: Person
+  "Links to parts of the document, e.g. sections of a statute, in sortOrder."
+  sections: [DocumentSection!]!
   createdAt: DateTime!
   updatedAt: DateTime!
 }
 
-"Documents grouped by folder, in the shape the frontend's documents page uses."
+"A link to part of a document, e.g. \"§ 718.111\" – \"The association\"."
+type DocumentSection {
+  id: ID!
+  documentId: ID!
+  "Short reference shown before the title, e.g. \"§ 718.111\"."
+  label: String!
+  title: String!
+  url: String!
+  sortOrder: Int!
+}
+
+"Generic documents grouped by path, in the shape the frontend's documents page uses."
 type DocumentFolder {
+  "e.g. \"bylaws/amendments\""
+  path: String!
+  "Display name of the path's last segment, e.g. \"Amendments\"."
   name: String!
   documents: [Document!]!
 }
 
 type Query {
-  "The user making the request (the mock user until OAuth is connected). Null when anonymous."
+  "The user making the request. Requires a valid Bearer token."
   me: CurrentUser
 
   users: [User!]!
@@ -115,13 +238,18 @@ type Query {
   units(floor: Int): [Unit!]!
   unit(number: String!): Unit
 
+  unitTransaction(id: ID!): UnitTransaction
+
   "Newest first."
   announcements: [Announcement!]!
   announcement(id: ID!): Announcement
 
-  documents(folder: String): [Document!]!
+  "Generic documents (no unit or person). With namespacePrefix, only those at that path or below it."
+  documents(namespacePrefix: String): [Document!]!
+  "Any document, generic or not."
   document(id: ID!): Document
-  documentFolders: [DocumentFolder!]!
+  "Generic documents grouped by path, paths in alphabetical order. With namespacePrefix, only that path and below."
+  documentFolders(namespacePrefix: String): [DocumentFolder!]!
 }
 
 input CreateUserInput {
@@ -164,16 +292,55 @@ input UpdateUnitInput {
   floor: Int
 }
 
+"Give either personId (an existing person) or person (creates the person in the same step)."
 input AddUnitOwnerInput {
   unitId: ID!
-  personId: ID!
-  ownerSince: Date!
+  personId: ID
+  person: CreatePersonInput
+  ownerSince: Date
 }
 
+"Give either personId (an existing person) or person (creates the person in the same step)."
 input AddUnitResidentInput {
   unitId: ID!
-  personId: ID!
-  residentSince: Date!
+  personId: ID
+  person: CreatePersonInput
+  residentSince: Date
+  type: ResidentType!
+}
+
+input CreateUnitTransactionInput {
+  unitId: ID!
+  kind: TransactionKind!
+  category: TransactionCategory
+  "Must be greater than 0."
+  amountCents: Int!
+  date: Date!
+  dueDate: Date
+  description: String
+  notes: String
+  personId: ID
+  paidBy: String
+  method: PaymentMethod
+  reference: String
+  "Must be an entry of the same unit."
+  appliesToId: ID
+}
+
+"The unit can't be changed; delete the entry and create it again instead."
+input UpdateUnitTransactionInput {
+  kind: TransactionKind
+  category: TransactionCategory
+  amountCents: Int
+  date: Date
+  dueDate: Date
+  description: String
+  notes: String
+  personId: ID
+  paidBy: String
+  method: PaymentMethod
+  reference: String
+  appliesToId: ID
 }
 
 input CreateAnnouncementInput {
@@ -189,45 +356,97 @@ input UpdateAnnouncementInput {
 }
 
 input CreateDocumentInput {
-  folder: String!
+  "Lowercase slug segments joined by '/', e.g. \"bylaws/amendments\"."
+  namespacePrefix: String!
   kind: DocumentKind!
   title: String!
   description: String
   url: String!
   sortOrder: Int
+  "Give both or neither. Neither makes a generic document."
+  resourceType: DocumentResourceType
+  resourceId: ID
+  "Created together with the document."
+  sections: [DocumentSectionInput!]
 }
 
+input DocumentSectionInput {
+  label: String!
+  title: String!
+  url: String!
+  "Defaults to the section's position in the list."
+  sortOrder: Int
+}
+
+input AddDocumentSectionInput {
+  documentId: ID!
+  label: String!
+  title: String!
+  url: String!
+  sortOrder: Int
+}
+
+input UpdateDocumentSectionInput {
+  label: String
+  title: String
+  url: String
+  sortOrder: Int
+}
+
+"Set both resourceType and resourceId to null to make the document generic."
 input UpdateDocumentInput {
-  folder: String
+  namespacePrefix: String
   kind: DocumentKind
   title: String
   description: String
   url: String
   sortOrder: Int
+  resourceType: DocumentResourceType
+  resourceId: ID
+}
+
+type LoginPayload {
+  "Send it on every request as: Authorization: Bearer <token>"
+  token: String!
+  expiresAt: DateTime!
+  user: CurrentUser!
 }
 
 type Mutation {
+  """
+  Development only: any email logs in as the mock user. Not available once Cognito is
+  connected, because the frontend will get its token from Cognito directly.
+  """
+  login(email: String!): LoginPayload!
+
   createUser(input: CreateUserInput!): User!
   updateUser(id: ID!, input: UpdateUserInput!): User!
   deleteUser(id: ID!): User!
 
   createPerson(input: CreatePersonInput!): Person!
   updatePerson(id: ID!, input: UpdatePersonInput!): Person!
-  "Also removes the person's ownership and residence records."
+  "Also removes the person's ownership and residence records. Fails with CONFLICT while the person has documents."
   deletePerson(id: ID!): Person!
 
   createUnit(input: CreateUnitInput!): Unit!
   updateUnit(id: ID!, input: UpdateUnitInput!): Unit!
-  "Also removes the unit's ownership and residence records."
+  "Also removes the unit's ownership and residence records. Fails with CONFLICT while the unit has ledger entries or documents."
   deleteUnit(id: ID!): Unit!
 
   addUnitOwner(input: AddUnitOwnerInput!): UnitOwner!
-  updateUnitOwner(id: ID!, ownerSince: Date!): UnitOwner!
+  "null clears the date."
+  updateUnitOwner(id: ID!, ownerSince: Date): UnitOwner!
   removeUnitOwner(id: ID!): UnitOwner!
 
   addUnitResident(input: AddUnitResidentInput!): UnitResident!
-  updateUnitResident(id: ID!, residentSince: Date!): UnitResident!
+  "Omitted arguments stay unchanged; residentSince null clears the date."
+  updateUnitResident(id: ID!, residentSince: Date, type: ResidentType): UnitResident!
   removeUnitResident(id: ID!): UnitResident!
+
+  createUnitTransaction(input: CreateUnitTransactionInput!): UnitTransaction!
+  updateUnitTransaction(id: ID!, input: UpdateUnitTransactionInput!): UnitTransaction!
+  "Entries that applied to this one are kept, with appliesTo cleared."
+  deleteUnitTransaction(id: ID!): UnitTransaction!
 
   createAnnouncement(input: CreateAnnouncementInput!): Announcement!
   updateAnnouncement(id: ID!, input: UpdateAnnouncementInput!): Announcement!
@@ -235,5 +454,10 @@ type Mutation {
 
   createDocument(input: CreateDocumentInput!): Document!
   updateDocument(id: ID!, input: UpdateDocumentInput!): Document!
+  "Also deletes its sections."
   deleteDocument(id: ID!): Document!
+
+  addDocumentSection(input: AddDocumentSectionInput!): DocumentSection!
+  updateDocumentSection(id: ID!, input: UpdateDocumentSectionInput!): DocumentSection!
+  removeDocumentSection(id: ID!): DocumentSection!
 }

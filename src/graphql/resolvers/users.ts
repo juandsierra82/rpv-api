@@ -6,7 +6,6 @@ import type {
 import { notNull } from '../errors.ts'
 
 export const userQueries: QueryResolvers = {
-  me: (_parent, _args, { currentUser }) => currentUser,
   users: (_parent, _args, { prisma }) => prisma.user.findMany({ orderBy: { email: 'asc' } }),
   user: (_parent, { id }, { prisma }) => prisma.user.findUnique({ where: { id } }),
 }

@@ -1,8 +1,12 @@
-import type { AuthUser } from '../auth/authService.ts'
+import type { AuthService, AuthUser } from '../auth/authService.ts'
 import type { PrismaClient } from '../generated/prisma/client.ts'
+import type { RequestLog } from '../logging/requestLogger.ts'
+import type { DocumentsByResource } from './documentsByResource.ts'
 
 export interface GraphQLContext {
   prisma: PrismaClient
-  /** Set by the auth middleware: the mock user until OAuth is connected, null when anonymous. */
   currentUser: AuthUser | null
+  authService: AuthService
+  requestLog: RequestLog
+  documentsByResource: DocumentsByResource
 }
