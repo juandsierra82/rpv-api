@@ -15,12 +15,12 @@ import {
  */
 
 /**
- * The visitor's IP. Behind Cloudflare it's the CF-Connecting-IP header Cloudflare sets; the
- * server's firewall only lets Cloudflare reach it, so the header can't be faked from outside.
- * Otherwise it's req.ip, which comes from Caddy's X-Forwarded-For (`trust proxy` in app.ts).
+ * The visitor's IP: req.ip, read from X-Forwarded-For through the proxies in front of the API
+ * (CloudFront, then Caddy; `trust proxy` in app.ts). Until the origin only accepts CloudFront
+ * (intents/deployment-plan.md, "Known gaps"), someone calling the server directly could fake it.
  */
 export function clientIp(req: Request): string {
-  return req.get('cf-connecting-ip') ?? req.ip ?? 'unknown'
+  return req.ip ?? 'unknown'
 }
 
 const tooMany = (what: string) => `Too many ${what}. Please wait a few minutes and try again.`
@@ -43,7 +43,7 @@ function limiter(
     standardHeaders: 'draft-8',
     legacyHeaders: false,
     message: body(tooMany(what)),
-    // clientIp may read a header, which express-rate-limit would otherwise warn about.
+    // The custom key is req.ip itself, so express-rate-limit's IPv6 subnet check isn't needed.
     validate: { keyGeneratorIpFallback: false },
   })
 }

@@ -1,7 +1,16 @@
 # Caddy on the production server: HTTPS (automatic certificates), the website and the API on one address.
 # Each deploy copies this file to /srv/rpv/api/caddy/Caddyfile and reloads Caddy.
 
-royalpalmvillas.org {
+{
+	servers {
+		# Pass CloudFront's X-Forwarded-For (the visitor's IP) on to the API instead of replacing it.
+		trusted_proxies static 0.0.0.0/0 ::/0
+	}
+}
+
+# royalpalmvillas.org: visitors, until DNS points at CloudFront (intents/deployment-plan.md).
+# origin.royalpalmvillas.org: how CloudFront reaches this server.
+royalpalmvillas.org, origin.royalpalmvillas.org {
 	encode zstd gzip
 
 	header {

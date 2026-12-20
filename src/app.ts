@@ -67,8 +67,9 @@ export async function createApp({
   await apollo.start()
 
   app.disable('x-powered-by')
-  // In production Caddy sits in front: req.ip comes from its X-Forwarded-For (see limits.ts).
-  if (isProduction) app.set('trust proxy', 1)
+  // In production CloudFront and Caddy sit in front: req.ip is the visitor's address from
+  // X-Forwarded-For, two proxies deep (see limits.ts). Direct to Caddy it's still the visitor.
+  if (isProduction) app.set('trust proxy', 2)
   app.use(requestLogger)
   app.use(cors({ origin: corsOrigins, credentials: true }))
   app.use(express.json({ limit: '1mb' }))

@@ -155,6 +155,79 @@ Claude runs these with `--profile rpv`, each step approved:
 - **Joint** (only when the user asks): backend first, then frontend.
 - Tests run only if the user asks, per both repos' rules.
 
+## Security and flood protection (decided 2026-12-20)
+
+**Decision:** start with the minimal free protection and debug if the server ever gets flooded. Don't add paid layers or extra rules until there's a real need.
+
+### What's in place
+- **Network:**
+  - HTTPS only, with HSTS; `http://` and `www` redirect to `https://royalpalmvillas.org`.
+  - Postgres listens on 127.0.0.1 only; SSH is open to the user's IP only, with a key.
+- **Application:**
+  - The API enforces authorization; `/files/*` needs a token.
+  - GraphQL introspection is off in production.
+  - Request bodies are limited to 1 MB.
+- **API request limits** (`src/limits.ts`), counted in memory per visitor IP:
+  - `/graphql`: 600 requests per 5 minutes.
+  - `/files`: 120 per 5 minutes.
+  - Opening sign-in links: 20 per 15 minutes.
+  - GraphQL queries are limited to 10 levels deep; the website's deepest is 4.
+  - Over a limit, the API answers 429 with a GraphQL-shaped `RATE_LIMITED` error.
+- **Data:** the S3 bucket is private, encrypted and HTTPS-only; the server's key works only for this bucket and can't delete backups. Secrets live only on the server.
+- **Upkeep:** automatic OS security updates, a non-root API container, nightly backups and daily snapshots, and the $17 billing alert.
+- **AWS Shield Standard:** free and automatic. It absorbs network- and transport-level floods (layers 3–4), not floods of real web requests.
+
+### Being added: CloudFront flat-rate **Free** plan in front of the server
+**What the plan gives** (AWS docs, checked 2026-12-20: `docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/flat-rate-pricing-plan.html`):
+- $0/month and never any overage charges.
+- Always-on DDoS protection, and AWS WAF with **5 rules in total** (AWS managed rules count toward the 5).
+- IP-based rate limiting per 5 minutes, and geographic blocking.
+- A free ACM certificate, HTTP/3, and Route 53 included when the zone is attached.
+
+**Allowance:**
+- 1M requests and 100 GB a month. Requests blocked by WAF or DDoS protection don't count.
+- A first spike up to 3× the allowance doesn't affect the service that month.
+- Sustained overuse is judged over 2–3 months and may mean "fewer or more distant edge locations"; there's no blocking and no charge.
+- AWS emails at 50%, 80% and 100% of the allowance.
+
+**Not on Free:**
+- bot management, CAPTCHA or JavaScript challenges, custom WAF responses
+- custom cache and origin request policies (only AWS managed ones), custom response headers
+- access logs and WAF logs
+- "Protections for WordPress, PHP, SQL"
+
+Those start on Pro ($15/month) or Business ($200/month).
+
+**Limits:**
+- 3 Free plans per account; each covers 1 distribution and 1 apex domain.
+- 5 cache behaviors.
+- A web ACL is required while on a plan.
+- The account can't be on the AWS Free Tier.
+
+**Minimal setup (the plan for now):**
+- **Certificate:** an ACM certificate (us-east-1) for `royalpalmvillas.org`, validated through Route 53.
+- **Origin:** `origin.royalpalmvillas.org` (an A record to the static IP). Caddy serves the site on that name too, so CloudFront reaches it over HTTPS.
+- **Distribution:** on the Free plan, with the default security protections it enables, plus an IP rate-based rule if it isn't already one of the defaults.
+  - `/graphql`, `/files/*` and `/health`: AWS managed CachingDisabled, plus an origin request policy that forwards everything except the Host header.
+  - Everything else: CachingOptimized, which respects Caddy's `Cache-Control`: `index.html` no-cache, `/assets/*` immutable.
+- **DNS:** `royalpalmvillas.org` becomes an alias to the distribution. `www` keeps pointing at the server, where Caddy redirects it to the apex.
+- **Visitor IPs:** the API takes the visitor's IP from `X-Forwarded-For`, two proxies deep (CloudFront, then Caddy). Caddy passes the incoming header through (`trusted_proxies` in the Caddyfile).
+- **Order:** test on the distribution's own `*.cloudfront.net` address first, including that the sign-in token reaches `/files/*` through the managed policies. Switch DNS only after that passes.
+
+### Known gaps and next steps, if the server ever gets flooded
+1. **Lock the origin to CloudFront.**
+   - Today anyone who knows the IP or `origin.royalpalmvillas.org` can skip CloudFront. They could also fake `X-Forwarded-For` to slip past the API's per-IP limits.
+   - Fix: CloudFront adds a secret custom origin header, and Caddy refuses requests without it. Check that custom origin headers work on Free.
+   - Alternative: restrict ports 80/443 in the Lightsail firewall to CloudFront's origin-facing IP ranges (many ranges; check Lightsail's rule limits).
+2. **Use the remaining WAF rules** (5 in total): AWS common rule set, known bad inputs, Amazon IP reputation list. Skip geo and anonymous-IP blocking, because residents travel and use VPNs.
+3. **Move up to Pro ($15/month)** for logs and more rules, or Business for bot management, only if the Free protections aren't enough.
+4. **Content-Security-Policy header:** limits which sites the pages can load scripts from. Test it against Cognito, Google sign-in and Amplify first.
+5. **Uptime alert:** a free external check of `/health` that emails the user. Lightsail also has metric alarms (CPU, status checks).
+6. **During an attack:**
+   - CloudFront's console shows top requesters only from Pro up; on Free use the API container logs (`docker logs rpv-api-1`, which log each request with its IP) and Caddy's logs.
+   - Block offending IPs with a WAF IP rule, or temporarily lower the rate-based rule.
+   - If it gets past CloudFront, scale the Lightsail instance up (snapshot, then a larger bundle).
+
 ## Files
 - **New:**
   - deploy agent: `rpv-api/.claude/agents/rpv-deploy.md`, `rpv-frontend/.claude/agents/rpv-deploy.md`
