@@ -7,7 +7,9 @@ WORKDIR /app
 # Dependencies first, so this layer is reused while package.json and yarn.lock don't change.
 # Dev dependencies stay: the Prisma CLI runs the migrations and the generators run below.
 COPY package.json yarn.lock ./
-RUN yarn install --frozen-lockfile --ignore-scripts && yarn cache clean
+# Node images from 25 on ship without yarn (and corepack), so install Yarn 1 (yarn.lock v1) with npm.
+RUN npm install -g --no-fund --no-audit yarn@1.22.22 && npm cache clean --force \
+  && yarn install --frozen-lockfile --ignore-scripts && yarn cache clean
 
 COPY . .
 # Prisma client and GraphQL resolver types (git-ignored, so generated here).
