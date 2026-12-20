@@ -8,5 +8,7 @@ export default defineConfig({
   schema: 'prisma/schema.prisma',
   datasource: {
     url: process.env.DATABASE_URL,
+    // `prisma migrate dev` checks new migrations in this scratch database (README section 10).
+    shadowDatabaseUrl: process.env.SHADOW_DATABASE_URL,
   },
 })

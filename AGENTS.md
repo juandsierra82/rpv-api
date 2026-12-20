@@ -10,6 +10,15 @@ Prioritize correctness, simplicity, and consistency with the existing project.
 - Do not modify other repositories (for example `../rpv-frontend`) or files elsewhere on the machine. Reading them for context is allowed.
 - The frontend and its connection to this API are handled by a separate agent.
 
+## Deployment Exception
+Deployment (plan: `rpv-api/intents/deployment-plan.md`) is the one exception to Repository Scope.
+- It is done by the dedicated deploy agent, `rpv-deploy` (`.claude/agents/rpv-deploy.md`, the same file in `rpv-frontend` and `rpv-api`), which can be launched from either repo and runs in the background.
+- For deployment work only, that agent may edit the deploy files of both repos (`rpv-api/deploy/`, `Dockerfile`, `.dockerignore`, `rpv-frontend/.env.production`, `DEPLOY.md`, the deploy agent itself) and run AWS CLI (`--profile rpv`), SSH, `rsync` and Docker commands against the production server.
+- **Frontend and backend deploy separately.** A joint deploy happens only when the user asks for it, backend first, then frontend.
+- Ask before every action that changes AWS or production (creating or changing resources, deploys, secrets, the production database). Read-only checks are fine.
+- Never print, log or commit secrets; they stay on the user's machine and in the server's `.env`.
+- Other agents don't deploy: they hand deployment to `rpv-deploy`.
+
 ## Communication
 - Keep answers and feedback concise. Lead with the result; skip filler and repetition.
 - Ask clarifying questions before starting new work when the requirements or data are unclear.
@@ -39,7 +48,7 @@ Prioritize correctness, simplicity, and consistency with the existing project.
 
 ## Data & Database Safety
 - Never invent, guess, or "fix" seed or business data. The user decides what goes into the database.
-- No migrations for now: change `prisma/schema.prisma` and sync it with `yarn db:push`.
+- Schema changes go through migrations: change `prisma/schema.prisma`, then `yarn db:migrate` creates and applies one (README section 10). Never edit a migration that has been applied to production; add a new one.
 - Ask before `yarn db:reset`, dropping tables or databases, or any other destructive database action.
 - Never edit generated code (`src/generated/`, `src/graphql/generated/`). Regenerate it instead.
 
@@ -50,6 +59,7 @@ Prioritize correctness, simplicity, and consistency with the existing project.
 
 ## Production & Remote Services
 - Ask before any action that changes production or remote services: deploys, secrets, remote databases, Cognito users or settings.
+- Deploys go through the `rpv-deploy` agent (see Deployment Exception).
 - Credentials stay on the user's machine. Never copy them into the repository or into messages.
 
 ## Development Workflow
@@ -57,7 +67,7 @@ Prioritize correctness, simplicity, and consistency with the existing project.
 2. Understand the requested functionality.
 3. Plan significant changes before implementation.
 4. Implement the smallest complete solution.
-5. After changing `src/graphql/schema.graphql`, run `yarn codegen`. After changing `prisma/schema.prisma`, run `yarn db:push`.
+5. After changing `src/graphql/schema.graphql`, run `yarn codegen`. After changing `prisma/schema.prisma`, run `yarn db:migrate` and commit the new migration.
 6. Review changes for errors and unnecessary complexity.
 7. Run `yarn typecheck`, `yarn lint` and `yarn format:check`, plus any relevant manual checks (`yarn dev`, curl). Not `yarn validate`: it also runs the tests (see Tests).
 8. Fix issues introduced by your changes.

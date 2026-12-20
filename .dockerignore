@@ -1,0 +1,18 @@
+# Never in the image: secrets, real data and local files.
+.env
+.env.*
+!.env.example
+local-seeds/
+data-assets/
+storage/
+# Rebuilt inside the image.
+node_modules/
+src/generated/
+src/graphql/generated/
+# Not needed to run the API.
+.git/
+.claude/
+intents/
+dist/
+coverage/
+*.log

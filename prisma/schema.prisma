@@ -1,6 +1,6 @@
 // Royal Palm Villas API: database schema.
-// No migrations yet: after changing this file run `yarn db:push` to sync the database.
-// Until there is real data, `yarn db:reset` drops all tables and recreates them from this file.
+// After changing this file run `yarn db:migrate` (creates a migration in prisma/migrations/ and applies it).
+// Production applies migrations with `yarn db:deploy`. See README section 10.
 
 generator client {
   provider            = "prisma-client"

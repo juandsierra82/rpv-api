@@ -44,6 +44,14 @@ function bool(name: string, fallback: boolean): boolean {
   return raw === 'true'
 }
 
+function filesStorage(): 'local' | 's3' {
+  const raw = process.env.FILES_STORAGE ?? 'local'
+  if (raw !== 'local' && raw !== 's3') {
+    throw new Error(`FILES_STORAGE must be "local" or "s3", got "${raw}".`)
+  }
+  return raw
+}
+
 function authProvider(): 'mock' | 'cognito' {
   const raw = process.env.AUTH_PROVIDER ?? 'mock'
   if (raw !== 'mock' && raw !== 'cognito') {
@@ -81,7 +89,11 @@ export const env = {
   /** The website's address, used to build links that open the frontend (e.g. sign-in links). */
   frontendUrl: process.env.FRONTEND_URL ?? 'http://localhost:5173',
   logDbQueries: bool('LOG_DB_QUERIES', true),
+  /** Where document files are served from: "local" (FILES_DIR) or "s3" (S3_BUCKET under files/). */
+  filesStorage: filesStorage(),
   filesDir: path.resolve(process.env.FILES_DIR ?? 'storage/files'),
+  s3Bucket: process.env.S3_BUCKET,
+  awsRegion: process.env.AWS_REGION ?? 'us-east-1',
 }
 
 export const isProduction = env.nodeEnv === 'production'

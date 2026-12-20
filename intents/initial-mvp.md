@@ -175,7 +175,7 @@ src/
 - psql: `\dt` lists the 13 tables, and the README's example queries run.
 
 ## Deployment & auth direction (exploring, 2026-12-19)
-The auth part is now decided: see [`authentication.md`](authentication.md). The hosting part below is still open.
+The auth part is now decided: see [`authentication.md`](authentication.md). Hosting is decided too (2026-12-20): **AWS Lightsail + S3**, see [`deployment-plan.md`](deployment-plan.md). The notes below are kept as history.
 
 Nothing here is decided yet; it records where the discussion landed.
 

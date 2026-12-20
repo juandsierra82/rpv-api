@@ -1,0 +1,55 @@
+# Production services on the Lightsail server. Run through deploy/deploy-api.sh, which passes:
+#   --env-file /srv/rpv/api/.env          (POSTGRES_PASSWORD and the API settings)
+#   --env-file /srv/rpv/api/release.env   (API_TAG: the image of the live release)
+name: rpv
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - /srv/rpv/api/caddy:/etc/caddy:ro # Caddyfile, copied there by each deploy
+      - /srv/rpv/frontend:/srv/rpv/frontend:ro # the website's releases (rpv-frontend DEPLOY.md)
+      - caddy_data:/data # HTTPS certificates
+      - caddy_config:/config
+    depends_on:
+      - api
+
+  api:
+    image: rpv-api:${API_TAG:-none}
+    restart: unless-stopped
+    env_file:
+      - /srv/rpv/api/.env
+      - /srv/rpv/api/.env.s3 # the bucket user's keys
+    environment:
+      DATABASE_URL: postgresql://rpv:${POSTGRES_PASSWORD}@db:5432/rpv?schema=public
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:16
+    container_name: rpv-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rpv
+      POSTGRES_DB: rpv
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in /srv/rpv/api/.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # Only on the server itself, for the SSH tunnel (deploy/README.md). Never public.
+    ports:
+      - '127.0.0.1:5432:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U rpv -d rpv']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  caddy_data:
+  caddy_config:
+  pgdata:

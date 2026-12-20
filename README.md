@@ -41,10 +41,14 @@ sudo -u postgres psql -p 5434 \
   -c "DROP DATABASE IF EXISTS rpv WITH (FORCE);" \
   -c "DROP ROLE IF EXISTS rpv;" \
   -c "CREATE ROLE rpv WITH LOGIN PASSWORD 'rpv_local_dev';" \
-  -c "CREATE DATABASE rpv OWNER rpv;"
+  -c "CREATE DATABASE rpv OWNER rpv;" \
+  -c "DROP DATABASE IF EXISTS rpv_shadow WITH (FORCE);" \
+  -c "CREATE DATABASE rpv_shadow OWNER rpv;"
 ```
 
-`WITH (FORCE)` disconnects open sessions first, so stop `yarn dev` and close any psql or Prisma Studio windows anyway. Then run `yarn db:push` (section 4) to create the tables.
+`rpv_shadow` is a scratch database `yarn db:migrate` uses to check new migrations (section 10); set `SHADOW_DATABASE_URL` in `.env` (see `.env.example`).
+
+`WITH (FORCE)` disconnects open sessions first, so stop `yarn dev` and close any psql or Prisma Studio windows anyway. Then run `yarn db:deploy` (section 4) to create the tables.
 
 To keep the database and only wipe its tables, `yarn db:reset` is enough (no sudo needed).
 
@@ -76,16 +80,15 @@ cp .env.example .env  # then edit if your database settings differ
 
 ## 4. Create the tables
 
-There are **no migrations yet**. Until there is real data, `prisma/schema.prisma` is the one source of truth, and the database is synced to it directly:
+The tables come from the migrations in `prisma/migrations/` (the first one, `0_init`, is the schema as it was on 2026-12-20):
 
 ```bash
-yarn db:push          # creates or updates the tables to match prisma/schema.prisma
-yarn db:reset         # drops ALL tables and data, then recreates them from the schema
+yarn db:deploy        # applies any migrations the database doesn't have yet (also what production runs)
+yarn db:reset         # drops ALL tables and data, then re-applies every migration
 ```
 
-`db:push` asks before making a change that would lose data (for example dropping a column). In that case, use `db:reset`.
 When an AI coding agent runs `db:reset`, Prisma refuses unless you've explicitly agreed, so expect it to ask you first.
-Once real data exists, switch to Prisma migrations (`prisma migrate dev`) so changes become reviewable SQL files.
+A database created with the old `db:push` (before 2026-12-20) already has the tables: mark the baseline as applied once with `npx prisma migrate resolve --applied 0_init`.
 
 The database starts out **empty**. Fill it with a seed file (below), GraphQL mutations (section 6), or psql (section 7).
 
@@ -483,14 +486,16 @@ The script prints a link. Sign in in the browser, and the token is printed to th
 
 | You changed | Run |
 |---|---|
-| `prisma/schema.prisma` (database) | `yarn db:push` (or `yarn db:reset` to start over): syncs the database and regenerates the Prisma client |
+| `prisma/schema.prisma` (database) | `yarn db:migrate`: asks for a name, writes a migration in `prisma/migrations/`, applies it and regenerates the Prisma client. Commit the migration with the schema change. |
 | `src/graphql/schema.graphql` (API) | `yarn codegen`: regenerates the resolver types in `src/graphql/generated/` |
 
-Some things Prisma can't define go in [`prisma/sql/post-push.sql`](prisma/sql/post-push.sql), which `yarn db:push` and `yarn db:reset` run after every sync:
+`yarn db:migrate` needs the `rpv_shadow` scratch database (section 2) and `SHADOW_DATABASE_URL`. Never edit a migration that production already has; add a new one.
+
+Some things Prisma can't define are plain SQL at the end of `prisma/migrations/0_init/migration.sql`:
 - **Generated columns,** like `unit_transactions.year`. The Prisma schema declares them with `@default(dbgenerated())`, and the SQL turns them into real generated columns.
 - **Check constraints:** `documents` needs `resource_type` and `resource_id` both set or both empty, and its path must be in slug format.
 
-The file is safe to run repeatedly. Add new ones the same way.
+To add new ones, run `npx prisma migrate dev --create-only`, add the SQL to the new migration, then `yarn db:migrate`.
 
 The generated folders are git-ignored and are rebuilt on `yarn install`.
 
@@ -512,8 +517,11 @@ yarn test:watch   # re-run on file changes
 | Script | What it does |
 |---|---|
 | `yarn dev` / `yarn start` | Run the server, with or without file watching |
-| `yarn db:push` | Sync the database to `prisma/schema.prisma`, then apply `prisma/sql/post-push.sql` |
-| `yarn db:reset` | Drop all tables and data, then recreate them from the schema |
+| `yarn db:migrate` | Create and apply a migration after changing `prisma/schema.prisma` (section 10) |
+| `yarn db:deploy` | Apply migrations the database doesn't have yet (production runs this on every deploy) |
+| `yarn db:reset` | Drop all tables and data, then re-apply every migration |
+| `yarn files:sync` | Upload `storage/files/` to the S3 bucket (`files/`), e.g. after seeding new documents |
+| `yarn deploy` / `deploy:list` / `deploy:rollback` | Deploy the API to production, list releases, roll back ([`deploy/README.md`](deploy/README.md)) |
 | `yarn test` / `yarn test:watch` | Run the unit tests (section 11) |
 | `yarn auth:token [--google]` | Sign in on Cognito and print an access token for curl (section 9) |
 | `yarn db:seed:local` / `yarn db:seed <file>` | Load seed data into an empty database (section 4) |
@@ -526,9 +534,10 @@ yarn test:watch   # re-run on file changes
 
 ```
 AWS-Cognito-Management.md  setting up and managing sign-in (Cognito) by hand
-intents/                 plans and decisions (initial-mvp.md, board-and-roles.md, authentication.md)
+intents/                 plans and decisions (initial-mvp.md, board-and-roles.md, authentication.md, deployment-plan.md)
 prisma/
-  schema.prisma          database models (single schema, no migrations yet)
+  schema.prisma          database models
+  migrations/            SQL migrations, applied by `yarn db:deploy` (section 10)
 prisma7.config.ts        Prisma CLI config (loads .env)
 codegen.ts               GraphQL Code Generator config
 vitest.config.ts         test runner config
@@ -538,7 +547,9 @@ scripts/cognito-token.ts `yarn auth:token`: a Cognito access token for curl (sec
 seeds/                   committed sample seed data (empty for now)
 local-seeds/             real seed data (git-ignored)
 data-assets/             real source files: directory, PDFs (git-ignored)
-storage/files/           files served at /files (git-ignored)
+storage/files/           files served at /files with FILES_STORAGE=local (git-ignored)
+Dockerfile               the API image used in production
+deploy/                  production setup and deploy guide (deploy/README.md)
 src/
   server.ts              entry point: starts HTTP server, handles shutdown
   app.ts                 Express app: CORS, JSON, auth, /health, /auth, /files, /graphql
@@ -546,6 +557,7 @@ src/
   db/prisma.ts           Prisma client (pg driver adapter)
   auth/                  authentication: mock and Cognito providers, sign-in links (see section 9)
   fileAccess.ts          read rules for /files
+  fileStore.ts           serves /files from a local folder or the S3 bucket
   logging/requestLogger.ts  request log lines and request ids (see section 5)
   ledger/balance.ts      unit balance calculation
   test/helpers.ts        test helpers: mock Prisma client, context, run()
@@ -565,10 +577,8 @@ src/
   generated/prisma/      Prisma client (generated, git-ignored)
 ```
 
-## Deployment notes
+## Deployment
 
-- The server won't start with `NODE_ENV=production` until a real auth provider (Cognito) replaces the mock.
-- Set `NODE_ENV=production`, `DATABASE_URL` (the hosted Postgres) and `CORS_ORIGINS` (the site's URL).
-- Run `yarn install --frozen-lockfile`, then `yarn start`.
-- Before the first real data goes in, create a baseline migration from the schema and use `prisma migrate deploy` in production from then on.
-- Use a managed Postgres 16 so production matches local development.
+Production runs on AWS Lightsail with Docker (API, Postgres, Caddy for HTTPS) and keeps document files in S3. How to deploy, roll back, restore a backup and reach the production database: [`deploy/README.md`](deploy/README.md). The plan and its status: [`intents/deployment-plan.md`](intents/deployment-plan.md).
+
+Document files: locally `FILES_STORAGE=local` serves `storage/files/`; set `FILES_STORAGE=s3` and `S3_BUCKET=royalpalmvillas-org` to read the bucket with your AWS sign-in (`AWS_PROFILE=rpv`). After adding files locally, `yarn files:sync` uploads them.

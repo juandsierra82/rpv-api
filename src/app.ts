@@ -3,7 +3,7 @@ import { ApolloServer } from '@apollo/server'
 import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer'
 import { expressMiddleware } from '@as-integrations/express5'
 import cors from 'cors'
-import express, { type ErrorRequestHandler } from 'express'
+import express, { type ErrorRequestHandler, type RequestHandler } from 'express'
 import type { SignInLinkService } from './auth/signInLinks.ts'
 import type { AuthService } from './auth/authService.ts'
 import { authenticate, requireUser } from './auth/middleware.ts'
@@ -24,7 +24,8 @@ export interface AppOptions {
   authService: AuthService
   signInLinks: SignInLinkService
   corsOrigins: string[]
-  filesDir: string
+  /** Serves the stored files (see fileStore.ts). */
+  files: RequestHandler
   apiUrl: string
   isProduction: boolean
 }
@@ -41,7 +42,7 @@ export async function createApp({
   authService,
   signInLinks,
   corsOrigins,
-  filesDir,
+  files,
   apiUrl,
   isProduction,
 }: AppOptions) {
@@ -74,12 +75,7 @@ export async function createApp({
 
   app.use('/auth', createAuthRouter())
 
-  app.use(
-    '/files',
-    requireUser,
-    fileAccess(prisma),
-    express.static(filesDir, { index: false, dotfiles: 'deny', fallthrough: true }),
-  )
+  app.use('/files', requireUser, fileAccess(prisma), files)
 
   app.use(
     '/graphql',

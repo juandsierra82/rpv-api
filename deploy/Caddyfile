@@ -1,0 +1,37 @@
+# Caddy on the production server: HTTPS (automatic certificates), the website and the API on one address.
+# Each deploy copies this file to /srv/rpv/api/caddy/Caddyfile and reloads Caddy.
+
+royalpalmvillas.org {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	# The API. Everything else is the website (note /auth/callback is a website page).
+	@api path /graphql /graphql/* /files/* /health
+	handle @api {
+		reverse_proxy api:4000
+	}
+
+	# The website: the live release from rpv-frontend (DEPLOY.md there).
+	handle {
+		root * /srv/rpv/frontend/current
+		# Built files have unique names, so they can be cached for good; everything else is checked each time.
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		@pages not path /assets/*
+		header @pages Cache-Control "no-cache"
+		# Unknown paths get index.html, so links like /units work (the site handles its own routes).
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+www.royalpalmvillas.org {
+	redir https://royalpalmvillas.org{uri} permanent
+}
