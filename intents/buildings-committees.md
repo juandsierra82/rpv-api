@@ -258,7 +258,7 @@ type Mutation {
 Details settled during the build; the contract above is otherwise as built.
 - **Code:** `resolvers/buildings.ts`, `resolvers/committees.ts` (rules, `currentCommittee`, `Committee`, `CommitteeMember`, `personCommitteeFields`), `resolvers/roles.ts` (role CRUD only) and `resolvers/board.ts` (reads the BOARD committee).
 - **Seat dates:** empty dates mean the committee's own. The move left them empty, since every old seat started before 2027.
-- **Members of a committee that hasn't started or has ended:** `Committee.members(current: true)` and `board` read the committee's first or last day, so the upcoming 2027 board shows its 7 starting members. `Person.committeeMemberships(current: true)` only counts committees running today, so it's empty until 2027-01-01.
+- **Current seats, one rule everywhere** (changed 2026-12-21 at the user's request): `Committee.members(current: true)`, `board` (without `asOf`) and `Person.committeeMemberships(current: true)` list the seats that haven't ended, including seats that haven't started yet. Members and board read the committee's own period, so an ended committee shows its last members; people list seats on the current committee of each type. `board(asOf)` still means the seats serving on that day. Before, the people field was empty until 2027-01-01, and members and board showed only seats active on the committee's first day.
 - **`updateCommitteeMember`** runs the same rules as `addCommitteeMember`, for example CONFLICT when reopening an ended seat would go over the limit.
 - **`updateCommittee`:** BAD_USER_INPUT when a member's own dates would fall outside the new period.
 - **Roles:**

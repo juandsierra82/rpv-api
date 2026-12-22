@@ -149,7 +149,7 @@ type Person {
   ownedUnitNumbers: [String!]!
   "Numbers of the units the person lives in (as owner, tenant or other), sorted."
   residenceUnitNumbers: [String!]!
-  "The person's committee seats, by committee type then role order. By default only current ones; current: false includes past and future terms."
+  "The person's committee seats, by committee type then role order. By default only current ones: seats that haven't ended on the current committee of each type (the latest started, else the next one), including seats that haven't started yet. current: false includes all terms."
   committeeMemberships(current: Boolean = true): [CommitteeMember!]!
   "Admins only (null otherwise): whether the person can sign in."
   access: PersonAccess
@@ -310,7 +310,7 @@ type Committee {
   "True when today is within startDate–endDate."
   isActive: Boolean!
   building: Building!
-  "By default only members serving now and active (not archived) people; by role order, then name."
+  "By default only current seats (not ended, including seats that haven't started yet; for an ended committee, its last members) and active (not archived) people; by role order, then name."
   members(current: Boolean = true, filterByStatus: PersonStatus = ACTIVE): [CommitteeMember!]!
   "The committee's documents, ordered by path and sortOrder; optionally one type."
   documents(type: DocumentType, filterByStatus: DocumentStatus = ACTIVE): [Document!]!
@@ -480,7 +480,7 @@ type Query {
   "All roles, in sortOrder."
   roles: [Role!]!
   role(code: String!): Role
-  "The current BOARD committee on a day (default today; see Building.committee), one entry per seat serving that day, President first, then by name. Archived people never appear."
+  "The current BOARD committee (see Building.committee), one entry per seat, President first, then by name. Without asOf: the seats that haven't ended, including ones that haven't started yet. With asOf: the committee current on that day and the seats serving that day. Archived people never appear."
   board(asOf: Date): [BoardMember!]!
   "One board seat by its id (BoardMember.id); null if it doesn't exist or isn't on a BOARD committee."
   boardMember(id: ID!): BoardMember

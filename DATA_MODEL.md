@@ -135,6 +135,7 @@ One period of a committee type. Each new board is a new row, so history is kept.
   | DISCIPLINARY | 3 |
   | BUILDING_MANAGEMENT | no limit |
 - **The current committee** of a type is the latest one started on or before today. If none has started, it's the earliest upcoming one.
+- **Current seats** are seats that haven't ended, whether or not they've started; a seat drops off once its end date has passed. The same rule applies to `Committee.members`, `board` (without `asOf`) and `Person.committeeMemberships` (on the current committee of each type). An ended committee's members are its last ones. `board(asOf)` lists the seats serving on that day.
 
 ### Role (`roles`)
 A position on a committee type.

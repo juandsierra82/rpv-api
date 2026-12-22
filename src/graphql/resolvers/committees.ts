@@ -73,6 +73,15 @@ function overlapping(start: Date, end: Date | null): Prisma.CommitteeMemberWhere
 /** Seats serving on `day`. */
 export const servingOn = (day: Date) => overlapping(day, day)
 
+/**
+ * "Current" seats: not ended by `day`, whether or not they've started. A seat's missing end date
+ * means the committee's own. Read on dayWithin(committee): an upcoming committee shows all its
+ * seats, an ended one its last members.
+ */
+export const notEndedBy = (day: Date): Prisma.CommitteeMemberWhereInput => ({
+  OR: [{ endDate: null }, { endDate: { gte: day } }],
+})
+
 /** Seats of active people, in display order, with the person and role loaded in the same query. */
 export const memberList = {
   include: { person: true, role: true },
@@ -278,7 +287,7 @@ export const Committee: CommitteeResolvers = {
   members: async (committee, { current, filterByStatus }, { prisma }) =>
     (await prisma.committee.findUnique({ where: { id: committee.id } }).members({
       where: {
-        ...(current ? servingOn(dayWithin(committee)) : {}),
+        ...(current ? notEndedBy(dayWithin(committee)) : {}),
         person: personStatusWhere(filterByStatus),
       },
       ...memberList,
@@ -325,20 +334,36 @@ export const personCommitteeFields = {
     { prisma }: GraphQLContext,
   ) => {
     const day = today()
-    return (
+    const seats =
       (await prisma.person.findUnique({ where: { id: person.id } }).committeeMemberships({
+        // Current: seats that haven't ended, on a committee that hasn't ended. Seats that start
+        // later (an upcoming committee or a later term) count as current too.
         where: current
           ? {
-              ...servingOn(day),
-              committee: {
-                startDate: { lte: day },
-                OR: [{ endDate: null }, { endDate: { gte: day } }],
-              },
+              ...notEndedBy(day),
+              committee: { OR: [{ endDate: null }, { endDate: { gte: day } }] },
             }
           : {},
-        include: { role: true },
+        include: { role: true, committee: true },
         orderBy: [{ committee: { type: 'asc' } }, { role: { sortOrder: 'asc' } }],
       })) ?? []
+    if (!current || seats.length === 0) return seats
+    // Only the current committee of each type (latest started, else the next one), as for board.
+    const currentIds = new Map<string, Promise<string | undefined>>()
+    const isCurrent = await Promise.all(
+      seats.map(async ({ committee }) => {
+        const key = `${committee.buildingId}:${committee.type}`
+        if (!currentIds.has(key)) {
+          currentIds.set(
+            key,
+            currentCommittee(prisma, committee.type, day, committee.buildingId).then(
+              (found) => found?.id,
+            ),
+          )
+        }
+        return (await currentIds.get(key)) === committee.id
+      }),
     )
+    return seats.filter((_seat, index) => isCurrent[index])
   },
 }
