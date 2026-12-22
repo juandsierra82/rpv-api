@@ -8,6 +8,12 @@ import type {
 } from '../generated/resolvers-types.ts'
 import { badUserInput, notNull } from '../errors.ts'
 import { fileUrl } from '../fileUrl.ts'
+import {
+  assertUploaded,
+  createStoredUpload,
+  requireStorage,
+  storagePath,
+} from '../storedUploads.ts'
 import { assertNoDocuments, withStatus } from './documents.ts'
 import { ownedUnitNumbers, personStatusWhere, residenceUnitNumbers } from './personFields.ts'
 import { addUnitLinks } from './units.ts'
@@ -32,7 +38,6 @@ const PHOTO_TYPES: Record<string, string> = {
 export const PHOTO_MAX_BYTES = 2 * 1024 * 1024
 const PHOTO_UPLOAD_SECONDS = 300
 
-const FILES = '/files/'
 /** Uploaded photos live at /files/avatars/<personId>/<uuid>.<ext>. */
 const isUploadedPhotoOf = (photoUrl: string, personId: string) =>
   new RegExp(
@@ -52,16 +57,17 @@ async function checkPhotoUrl(
       'photoUrl must be null, an https:// URL, or the photoPath createPersonPhotoUpload gave for this person.',
     )
   }
-  if (!fileStorage) throw badUserInput('Photo uploads need the files in S3 (FILES_STORAGE=s3).')
-  if (!(await fileStorage.exists(photoUrl.slice(FILES.length)))) {
-    throw badUserInput("The photo hasn't been uploaded, or the upload didn't finish. Try again.")
-  }
+  await assertUploaded(
+    requireStorage(fileStorage, 'Photo'),
+    photoUrl,
+    "The photo hasn't been uploaded, or the upload didn't finish. Try again.",
+  )
 }
 
 /** Deletes a replaced or removed uploaded photo. Failures are only logged: the change is saved. */
 function removeOldPhoto(photoUrl: string | null, fileStorage: FileStorage | null) {
   if (!photoUrl?.startsWith('/files/avatars/') || !fileStorage) return
-  fileStorage.remove(photoUrl.slice(FILES.length)).catch((error: unknown) => {
+  fileStorage.remove(storagePath(photoUrl)).catch((error: unknown) => {
     logError(`Couldn't delete the old photo ${photoUrl}`, error)
   })
 }
@@ -151,23 +157,17 @@ export const personMutations: MutationResolvers = {
     if (!extension) {
       throw badUserInput('contentType must be image/webp, image/jpeg or image/png.')
     }
-    if (!fileStorage) throw badUserInput('Photo uploads need the files in S3 (FILES_STORAGE=s3).')
+    const storage = requireStorage(fileStorage, 'Photo')
     const person = await prisma.person.findUnique({ where: { id: personId }, select: { id: true } })
     if (!person) throw badUserInput('There is no person with this id.')
 
-    const photoPath = `${FILES}avatars/${person.id}/${randomUUID()}.${extension}`
-    const upload = await fileStorage.createUpload({
-      path: photoPath.slice(FILES.length),
+    const { filePath, ...upload } = await createStoredUpload(storage, {
+      path: `avatars/${person.id}/${randomUUID()}.${extension}`,
       contentType,
       maxBytes: PHOTO_MAX_BYTES,
       expiresInSeconds: PHOTO_UPLOAD_SECONDS,
     })
-    return {
-      url: upload.url,
-      fields: Object.entries(upload.fields).map(([name, value]) => ({ name, value })),
-      photoPath,
-      expiresAt: upload.expiresAt,
-    }
+    return { ...upload, photoPath: filePath }
   },
   deletePerson: async (_parent, { id }, { prisma, fileStorage }) => {
     await assertNoDocuments(prisma, 'PERSON', id)

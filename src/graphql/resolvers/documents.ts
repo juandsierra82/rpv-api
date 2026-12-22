@@ -16,6 +16,12 @@ import type {
   QueryResolvers,
 } from '../generated/resolvers-types.ts'
 import { fileUrl } from '../fileUrl.ts'
+import {
+  assertUploaded,
+  createStoredUpload,
+  isStoredFile,
+  requireStorage,
+} from '../storedUploads.ts'
 
 /**
  * Deleted documents (`deletedAt` set) are kept with their files, but the API treats them as gone:
@@ -58,7 +64,6 @@ async function liveDocument(prisma: PrismaClient, id: string): Promise<DocumentM
   return document
 }
 
-const FILES = '/files/'
 /** Uploaded document files: /files/documents/<uuid>/<file name>. */
 const DOCUMENT_FILE =
   /^\/files\/documents\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[A-Za-z0-9._-]+$/
@@ -88,14 +93,15 @@ export function safeFileName(name: string): string {
  * the url doesn't change.
  */
 async function checkStoredFile(url: string, fileStorage: FileStorage | null): Promise<void> {
-  if (!url.startsWith(FILES)) return
+  if (!isStoredFile(url)) return
   if (!DOCUMENT_FILE.test(url)) {
     throw badUserInput('A stored file must be the filePath from createDocumentUpload.')
   }
-  if (!fileStorage) throw badUserInput('Document uploads need the files in S3 (FILES_STORAGE=s3).')
-  if (!(await fileStorage.exists(url.slice(FILES.length)))) {
-    throw badUserInput('The file has not been uploaded yet. Upload it first, then save.')
-  }
+  await assertUploaded(
+    requireStorage(fileStorage, 'Document'),
+    url,
+    'The file has not been uploaded yet. Upload it first, then save.',
+  )
 }
 
 const SLUG_PATH = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/
@@ -238,21 +244,12 @@ export const documentMutations: MutationResolvers = {
     if (input.sizeBytes > DOCUMENT_MAX_BYTES) {
       throw badUserInput('Files can be at most 25 MB.')
     }
-    if (!fileStorage)
-      throw badUserInput('Document uploads need the files in S3 (FILES_STORAGE=s3).')
-    const filePath = `${FILES}documents/${randomUUID()}/${safeFileName(input.fileName)}`
-    const upload = await fileStorage.createUpload({
-      path: filePath.slice(FILES.length),
+    return createStoredUpload(requireStorage(fileStorage, 'Document'), {
+      path: `documents/${randomUUID()}/${safeFileName(input.fileName)}`,
       contentType,
       maxBytes: input.sizeBytes,
       expiresInSeconds: DOCUMENT_UPLOAD_SECONDS,
     })
-    return {
-      url: upload.url,
-      fields: Object.entries(upload.fields).map(([name, value]) => ({ name, value })),
-      filePath,
-      expiresAt: upload.expiresAt,
-    }
   },
   createDocument: async (_parent, { input: { sections, ...input } }, { prisma, fileStorage }) => {
     checkPath(input.namespacePrefix)
@@ -353,12 +350,10 @@ async function liveSection(prisma: PrismaClient, id: string): Promise<void> {
   if (!section) throw notFound()
 }
 
-const storedFile = (url: string) => url.startsWith('/files/')
-
 export const Document: DocumentResolvers = {
   folderName: (document) => folderName(document.namespacePrefix),
   url: (document, _args, { apiUrl }) => fileUrl(document.url, apiUrl),
-  requiresSignIn: (document) => storedFile(document.url),
+  requiresSignIn: (document) => isStoredFile(document.url),
   sections: async (document, _args, { prisma }) =>
     (await prisma.document
       .findUnique({ where: { id: document.id } })

@@ -99,6 +99,19 @@ Built by the frontend agent from the "API contract" above.
   - check the 25 MB limit before asking for permission
   - progress while uploading to S3, then `createDocument` or `updateDocument` with `filePath`
   - if the upload fails, nothing is saved
+- **Adding a folder (2026-12-22, built in rpv-frontend, no API change):** File | Folder | Link on the committee documents form (`AddFolder.tsx`, `utils/pickedFiles.ts`).
+  - Choose or drop a folder, or several files; subfolders become the path (`Minutes/2027/Jan.pdf` → `minutes/2027`), optionally inside another folder.
+  - One type for all; titles come from the file names and can be edited first.
+  - Up to 100 files at a time, 3 uploading at once (each takes two API requests, within the 600 per 5 minutes limit). System files are left out, and repeated titles get a warning.
+  - Each file is saved on its own; failed ones stay listed to try again.
+- **Nested folders (2026-12-22):** folders show inside their parents, from the path (`minutes/2027` inside Minutes).
+- **Edit mode (2026-12-22, `DocumentManager.tsx`):**
+  - pencil (title, type, description) and trash on the right of each document
+  - documents are dragged to reorder them or into another folder; only the changed `sortOrder` / `namespacePrefix` values are saved
+  - dropped outside every folder: asks for a new folder's name. Dropped in a folder that has others inside: asks whether to leave it there or create a folder inside
+  - folders exist only through their documents: they can't be moved, created empty or deleted for now (the user's decision), and one that loses its last document disappears
+  - the add form only shows in edit mode, under the "Edit documents" button
+- **Word and Excel previews (2026-12-22, `OfficePreview.tsx`):** `.docx` files are converted in the browser with `docx-preview` (sandboxed frame), `.xlsx` and `.xls` with SheetJS (`xlsx`; values as Excel shows them, no styles). SheetJS is installed from cdn.sheetjs.com at an exact version: the npm copy is unmaintained and has known vulnerabilities, so never switch to it, and check that site for updates. Other Office formats (e.g. `.doc`) only download.
 - **Lists:** `filterByStatus` is ACTIVE by default. Admin screens can offer "Archived" (`ARCHIVED`) or "All".
 - **Actions:** **Archive** or **Unarchive**, and **Delete** (confirm first: "Delete this document? This can't be undone."). After delete, remove it from the cache. NOT_FOUND means it's already gone: refresh the list.
 - **Accessibility and responsive:** as in AGENTS.md (keyboard-usable drop zone, 44 px targets, checked from 320 px).
