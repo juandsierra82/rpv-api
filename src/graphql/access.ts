@@ -24,7 +24,8 @@ export function createAccess(prisma: PrismaClient, user: AuthUser | null): Acces
   let ownUnitIds: Promise<Set<string>> | undefined
 
   const loadOwnUnitIds = async (personId: string): Promise<Set<string>> => {
-    const where = { personId }
+    // An archived person's links are hidden, so they don't give access either.
+    const where = { personId, person: { archivedAt: null } }
     const select = { unitId: true }
     const [owned, lived] = await Promise.all([
       prisma.unitOwner.findMany({ where, select }),

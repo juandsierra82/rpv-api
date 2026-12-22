@@ -1,13 +1,39 @@
-import type { PrismaClient } from '../../generated/prisma/client.ts'
+import type { Person, Prisma, PrismaClient } from '../../generated/prisma/client.ts'
+import type { PersonStatus } from '../generated/resolvers-types.ts'
 import type { GraphQLContext } from '../context.ts'
 import { fileUrl } from '../fileUrl.ts'
 
+/**
+ * The people a list includes, by archive status (`filterByStatus`, default ACTIVE). Used inside
+ * the list's own query (e.g. `where: { person: personStatusWhere(status) }`), so archived rows are
+ * filtered by the database and never loaded.
+ */
+export function personStatusWhere(
+  status: PersonStatus | null | undefined,
+): Prisma.PersonWhereInput {
+  switch (status ?? 'ACTIVE') {
+    case 'ACTIVE':
+      return { archivedAt: null }
+    case 'ARCHIVED':
+      return { archivedAt: { not: null } }
+    case 'ALL':
+      return {}
+  }
+}
+
+/** Only links (unit owners, residents, roles) of people who aren't archived. */
+export const activePerson = { person: { archivedAt: null } } as const
+
 interface PersonLink {
   personId: string
+  /** Set when the list loaded the person with the link (no extra query). */
+  person?: Person
 }
 
 const personOf = (link: PersonLink, prisma: PrismaClient) =>
-  prisma.person.findUniqueOrThrow({ where: { id: link.personId } })
+  link.person
+    ? Promise.resolve(link.person)
+    : prisma.person.findUniqueOrThrow({ where: { id: link.personId } })
 
 /**
  * The linked person's details on a link record (owner, resident, role assignment), so clients

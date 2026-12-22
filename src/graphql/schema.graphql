@@ -19,6 +19,41 @@ enum DocumentKind {
 enum DocumentResourceType {
   UNIT
   PERSON
+  BUILDING
+  COMMITTEE
+}
+
+"What a document is about. Separate from kind (a file or a link)."
+enum DocumentType {
+  GENERAL
+  "Meeting minutes."
+  MINUTE
+  "Budgets, financial statements, reports."
+  FINANCIAL
+  "Statutes, legal notices, contracts."
+  LEGAL
+  NOTICE
+  "The association's official documents: bylaws, rules, forms."
+  OFFICIAL
+}
+
+"A kind of committee. Each committee is one period of a type."
+enum CommitteeType {
+  BOARD
+  DISCIPLINARY
+  BUILDING_MANAGEMENT
+}
+
+"A person's sign-in access, worked out when queried."
+enum AccessStatus {
+  "No account."
+  NOT_INVITED
+  "Account created and not signed in yet; the invite is still valid (or the account was added by hand)."
+  INVITED
+  "Invited more than 7 days ago and never signed in. Resend the invite."
+  EXPIRED
+  "Has signed in at least once."
+  ACTIVE
 }
 
 enum ResidentType {
@@ -96,13 +131,15 @@ type Person {
   phone: String
   "The person's photo: a full URL. Uploaded photos are served by the API at /files/avatars/... and need the Bearer token, like documents."
   photoUrl: String
+  "When the person was archived (moved away, sold, left); null while active. Archived people and their unit links and roles are hidden unless a list's filterByStatus asks for them."
+  archivedAt: DateTime
   "The person's login account. Null unless you're an admin or it's your own."
   user: User
   ownerships: [UnitOwner!]!
   residences: [UnitResident!]!
   "Documents that belong to this person, ordered by path. Empty unless you're an admin or it's you."
-  documents: [Document!]!
-  "True when the person owns at least one unit (HOA membership comes from ownership)."
+  documents(filterByStatus: DocumentStatus = ACTIVE): [Document!]!
+  "True when the person owns at least one unit and isn't archived (HOA membership comes from ownership)."
   isMember: Boolean!
   "True when the person owns at least one unit."
   isOwner: Boolean!
@@ -112,8 +149,10 @@ type Person {
   ownedUnitNumbers: [String!]!
   "Numbers of the units the person lives in (as owner, tenant or other), sorted."
   residenceUnitNumbers: [String!]!
-  "The person's roles, by role order. By default only those they serve in now; current: false includes past and future terms."
-  roles(current: Boolean = true): [RoleAssignment!]!
+  "The person's committee seats, by committee type then role order. By default only current ones; current: false includes past and future terms."
+  committeeMemberships(current: Boolean = true): [CommitteeMember!]!
+  "Admins only (null otherwise): whether the person can sign in."
+  access: PersonAccess
   createdAt: DateTime!
   updatedAt: DateTime!
 }
@@ -121,17 +160,19 @@ type Person {
 type Unit {
   id: ID!
   number: String!
+  building: Building!
   floor: Int!
-  owners: [UnitOwner!]!
-  "Everyone who lives in the unit: owners, tenants and others."
-  residents: [UnitResident!]!
-  "Residents whose type is TENANT."
-  tenants: [UnitResident!]!
-  "How many owners the unit has (without loading them)."
+  "The unit's owners. By default only active (not archived) people."
+  owners(filterByStatus: PersonStatus = ACTIVE): [UnitOwner!]!
+  "Everyone who lives in the unit: owners, tenants and others. By default only active people."
+  residents(filterByStatus: PersonStatus = ACTIVE): [UnitResident!]!
+  "Residents whose type is TENANT. By default only active people."
+  tenants(filterByStatus: PersonStatus = ACTIVE): [UnitResident!]!
+  "How many active owners the unit has (without loading them)."
   ownerCount: Int!
-  "How many people live in the unit: owners, tenants and others."
+  "How many active people live in the unit: owners, tenants and others."
   residentCount: Int!
-  "How many residents are tenants."
+  "How many active residents are tenants."
   tenantCount: Int!
   "Charges minus payments, in cents. Positive means the unit owes money. Null unless you're an admin or own or live in this unit."
   balanceCents: Int
@@ -140,7 +181,7 @@ type Unit {
   "Ledger entries, newest first. Optionally only one year's, or only those tied to one person. Empty unless you're an admin or own or live in this unit."
   transactions(year: Int, personId: ID): [UnitTransaction!]!
   "Documents that belong to this unit, ordered by path. Empty unless you're an admin or own or live in this unit."
-  documents: [Document!]!
+  documents(filterByStatus: DocumentStatus = ACTIVE): [Document!]!
   createdAt: DateTime!
   updatedAt: DateTime!
 }
@@ -218,7 +259,7 @@ type UnitTransaction {
   updatedAt: DateTime!
 }
 
-"A position people can hold, e.g. board president or building supervisor."
+"A position on a committee, e.g. board president or building supervisor."
 type Role {
   id: ID!
   "Stable identifier, e.g. \"BOARD_PRESIDENT\"."
@@ -226,19 +267,58 @@ type Role {
   "Shown as the title, e.g. \"President\"."
   name: String!
   description: String!
-  "Board roles require the holder to own a unit, and appear in the board query."
-  isBoard: Boolean!
-  "Admin/editing field. Most people who can serve at the same time; null means no limit."
+  "The committee type the role belongs to. BOARD roles require the holder to own a unit."
+  committeeType: CommitteeType!
+  "Admin/editing field. Most people who can hold the role in one committee at the same time; null means no limit."
   maxHolders: Int
   "Admin/editing field. Lists already come in this order."
   sortOrder: Int!
-  "The people in this role, ordered by name. By default only those serving now."
-  holders(current: Boolean = true): [RoleAssignment!]!
 }
 
-"A person serving in a role. The person's and role's details are on the record itself."
-type RoleAssignment {
-  "The assignment's id (use it with updateRoleAssignment / removeRoleAssignment)."
+"A condominium building, with its units and committees."
+type Building {
+  id: ID!
+  name: String!
+  street: String!
+  city: String!
+  state: String!
+  zip: String!
+  "Formatted, e.g. \"1821 Jefferson Avenue, Miami Beach, FL 33139\"."
+  address: String!
+  phone: String
+  "Ordered by number, optionally one floor. ownerCount and residentCount are loaded with them in the same query."
+  units(floor: Int): [Unit!]!
+  "All periods of a type (or of all types), newest start first."
+  committees(type: CommitteeType): [Committee!]!
+  "The current committee of a type: the latest started on or before asOf (default today), else the next upcoming one."
+  committee(type: CommitteeType!, asOf: Date): Committee
+  "The building's documents, ordered by path and sortOrder; optionally one type."
+  documents(type: DocumentType, filterByStatus: DocumentStatus = ACTIVE): [Document!]!
+}
+
+"One period of a committee type, e.g. the board that started 2027-01-01."
+type Committee {
+  id: ID!
+  type: CommitteeType!
+  name: String!
+  description: String!
+  startDate: Date!
+  "Null while ongoing."
+  endDate: Date
+  "Most members serving at the same time; null means no limit."
+  maxMembers: Int
+  "True when today is within startDate–endDate."
+  isActive: Boolean!
+  building: Building!
+  "By default only members serving now and active (not archived) people; by role order, then name."
+  members(current: Boolean = true, filterByStatus: PersonStatus = ACTIVE): [CommitteeMember!]!
+  "The committee's documents, ordered by path and sortOrder; optionally one type."
+  documents(type: DocumentType, filterByStatus: DocumentStatus = ACTIVE): [Document!]!
+}
+
+"A person serving on a committee in a role. The person's and role's details are on the record itself."
+type CommitteeMember {
+  "The membership's id (use it with updateCommitteeMember / removeCommitteeMember)."
   id: ID!
   personId: ID!
   name: String!
@@ -248,25 +328,37 @@ type RoleAssignment {
   "Units the person owns."
   unitNumbers: [String!]!
   roleCode: String!
-  "The role's title, e.g. \"President\"."
-  roleName: String!
-  isBoard: Boolean!
-  "First day of service, when known."
-  serviceStart: Date
-  "Last day of service; null while the term is open-ended."
-  serviceEnd: Date
+  "The role's name, e.g. \"President\"."
+  title: String!
+  "First day of service; null means from the committee's start."
+  startDate: Date
+  "Last day of service; null means until the committee ends."
+  endDate: Date
   "True when serving today."
   isCurrent: Boolean!
   role: Role!
+  committee: Committee!
   person: Person!
+}
+
+"A person's sign-in access. Admins only."
+type PersonAccess {
+  status: AccessStatus!
+  "The email the account uses; null when NOT_INVITED."
+  email: String
+  isAdmin: Boolean!
+  "When the last invite was sent; null when NOT_INVITED or the account was added by hand."
+  invitedAt: DateTime
+  "When the temporary password stops working (invitedAt + 7 days); null unless INVITED or EXPIRED with an invite date."
+  inviteExpiresAt: DateTime
 }
 
 """
 A seat on the board, flattened for display: the person's details, their title and their unit
-on the entry itself. Field names match the frontend's BoardMember.
+on the entry itself. Comes from the current BOARD committee.
 """
 type BoardMember {
-  "The seat's id (the role assignment; use it with updateRoleAssignment / removeRoleAssignment)."
+  "The seat's id (the committee membership; use it with updateCommitteeMember / removeCommitteeMember)."
   id: ID!
   personId: ID!
   name: String!
@@ -303,6 +395,7 @@ type Document {
   "Display name of the path's last segment, e.g. \"sublease-templates\" → \"Sublease Templates\"."
   folderName: String!
   kind: DocumentKind!
+  type: DocumentType!
   title: String!
   description: String
   "Full URL to open: the stored file (served by this API) or the external link."
@@ -311,7 +404,9 @@ type Document {
   requiresSignIn: Boolean!
   "Admin/editing field. Lists already come in this order."
   sortOrder: Int!
-  "Admin/editing field. The unit or person the document belongs to. Both null for a generic document. Display pages use unit / person."
+  "When the document was archived; null while active. Archived documents are hidden from lists unless filterByStatus is ARCHIVED or ALL."
+  archivedAt: DateTime
+  "Admin/editing field. The unit, person, building or committee the document belongs to. Both null for a generic document."
   resourceType: DocumentResourceType
   "Admin/editing field."
   resourceId: ID
@@ -319,6 +414,10 @@ type Document {
   unit: Unit
   "Set when resourceType is PERSON."
   person: Person
+  "Set when resourceType is BUILDING."
+  building: Building
+  "Set when resourceType is COMMITTEE."
+  committee: Committee
   "Links to parts of the document, e.g. sections of a statute, in sortOrder."
   sections: [DocumentSection!]!
   createdAt: DateTime!
@@ -358,12 +457,22 @@ type Query {
   "Admins only (FORBIDDEN otherwise)."
   user(id: ID!): User
 
-  people: [Person!]!
+  "People ordered by name. By default only active ones; ARCHIVED lists only archived people, ALL everyone."
+  people(filterByStatus: PersonStatus = ACTIVE): [Person!]!
+  "Any person by id, archived or not."
   person(id: ID!): Person
 
   "All units ordered by number, optionally filtered to one floor."
   units(floor: Int): [Unit!]!
-  unit(number: String!): Unit
+  "A unit by number; buildingId is needed only when several buildings have that number."
+  unit(number: String!, buildingId: ID): Unit
+
+  "The buildings, by name."
+  buildings: [Building!]!
+  "A building by id; without an id, the first building by name."
+  building(id: ID): Building
+  "Any committee period by id."
+  committeeById(id: ID!): Committee
 
   "FORBIDDEN unless you're an admin or own or live in the entry's unit."
   unitTransaction(id: ID!): UnitTransaction
@@ -371,9 +480,9 @@ type Query {
   "All roles, in sortOrder."
   roles: [Role!]!
   role(code: String!): Role
-  "The board on a day (default today): one entry per seat, President first, then by name."
+  "The current BOARD committee on a day (default today; see Building.committee), one entry per seat serving that day, President first, then by name. Archived people never appear."
   board(asOf: Date): [BoardMember!]!
-  "One board seat by its id (BoardMember.id); null if it doesn't exist or isn't a board role."
+  "One board seat by its id (BoardMember.id); null if it doesn't exist or isn't on a BOARD committee."
   boardMember(id: ID!): BoardMember
 
   "Newest first."
@@ -381,11 +490,24 @@ type Query {
   announcement(id: ID!): Announcement
 
   "Generic documents (no unit or person). With namespacePrefix, only those at that path or below it."
-  documents(namespacePrefix: String): [Document!]!
-  "Any document, generic or not. A unit's or person's document is FORBIDDEN unless you're an admin, or it's your unit or yourself."
+  documents(namespacePrefix: String, filterByStatus: DocumentStatus = ACTIVE): [Document!]!
+  "Any document, generic or not, archived ones included. Null when there is none. A unit's or person's document is FORBIDDEN unless you're an admin, or it's your unit or yourself."
   document(id: ID!): Document
+  """
+  The documents of one building, committee, unit or person, ordered by path and sortOrder; optionally one type.
+  Unit and person documents: empty unless you're an admin, or it's your unit or yourself. Building and committee documents: any signed-in user.
+  """
+  resourceDocuments(
+    resourceType: DocumentResourceType!
+    resourceId: ID!
+    type: DocumentType
+    filterByStatus: DocumentStatus = ACTIVE
+  ): [Document!]!
   "Generic documents grouped by path, paths in alphabetical order. With namespacePrefix, only that path and below."
-  documentFolders(namespacePrefix: String): [DocumentFolder!]!
+  documentFolders(
+    namespacePrefix: String
+    filterByStatus: DocumentStatus = ACTIVE
+  ): [DocumentFolder!]!
 }
 
 input CreateUserInput {
@@ -419,6 +541,80 @@ input UpdatePersonInput {
   photoUrl: String
 }
 
+"Which documents a list includes, by archive status."
+enum DocumentStatus {
+  "Not archived. The default everywhere."
+  ACTIVE
+  "Archived only."
+  ARCHIVED
+  "Both."
+  ALL
+}
+
+"A one-time permission to upload one document file straight to S3."
+type DocumentUpload {
+  "POST the file here as multipart/form-data: every field in `fields`, in order, then the file last, as the field `file`. S3 answers 204 when it's stored."
+  url: String!
+  fields: [UploadField!]!
+  "After the upload succeeds, save it with createDocument or updateDocument, url: filePath (kind FILE)."
+  filePath: String!
+  "The permission stops working at this time (15 minutes)."
+  expiresAt: DateTime!
+}
+
+input CreateDocumentUploadInput {
+  "The file's name, e.g. \"2027-01 minutes.pdf\". Kept (made URL-safe) so downloads get a sensible name."
+  fileName: String!
+  "The file's type as the browser reports it (File.type), e.g. \"application/pdf\". Any type is allowed; empty or missing means application/octet-stream. The upload must send exactly this Content-Type."
+  contentType: String
+  "The file's size in bytes (File.size): 1 to 26214400 (25 MB). The upload can't be larger."
+  sizeBytes: Int!
+}
+
+"Which people a list includes, by archive status."
+enum PersonStatus {
+  "Not archived (archivedAt is null). The default everywhere."
+  ACTIVE
+  "Archived only."
+  ARCHIVED
+  "Everyone."
+  ALL
+}
+
+"How a person is linked to a unit when saving them with savePerson."
+enum UnitRelation {
+  "Owns the unit and doesn't live there."
+  OWNER
+  "Owns the unit and lives there."
+  OWNER_RESIDENT
+  "Rents the unit and lives there."
+  TENANT
+  "Lives there without owning or renting it, e.g. a family member."
+  OTHER
+}
+
+input SavePersonUnitInput {
+  unitId: ID!
+  relation: UnitRelation!
+  "Owner since / resident since."
+  since: Date
+}
+
+"""
+Create (no id) or update (id) a person and add unit links, in one step.
+Fields left out stay as they are; null clears email, phone or photoUrl. name is required when creating.
+units only ADDS links: a unit the person is already linked to in any way is left unchanged.
+"""
+input SavePersonInput {
+  id: ID
+  name: String
+  email: String
+  phone: String
+  "Same rules as UpdatePersonInput.photoUrl. A new person has no uploads yet, so only null or an https:// URL."
+  photoUrl: String
+  units: [SavePersonUnitInput!]
+}
+
 "One form field of a presigned S3 upload."
 type UploadField {
   name: String!
@@ -437,6 +633,7 @@ type PhotoUpload {
 }
 
 input CreateUnitInput {
+  buildingId: ID!
   number: String!
   floor: Int!
 }
@@ -444,6 +641,62 @@ input CreateUnitInput {
 input UpdateUnitInput {
   number: String
   floor: Int
+}
+
+input CreateBuildingInput {
+  name: String!
+  street: String!
+  city: String!
+  state: String!
+  zip: String!
+  phone: String
+}
+
+"Omitted fields stay unchanged; null clears phone."
+input UpdateBuildingInput {
+  name: String
+  street: String
+  city: String
+  state: String
+  zip: String
+  phone: String
+}
+
+input CreateCommitteeInput {
+  buildingId: ID!
+  type: CommitteeType!
+  name: String!
+  description: String!
+  startDate: Date!
+  endDate: Date
+  "At least 1; omit for no limit."
+  maxMembers: Int
+}
+
+"Omitted fields stay unchanged; null clears endDate or maxMembers."
+input UpdateCommitteeInput {
+  name: String
+  description: String
+  startDate: Date
+  endDate: Date
+  maxMembers: Int
+}
+
+input AddCommitteeMemberInput {
+  committeeId: ID!
+  personId: ID!
+  "A role of the committee's type, e.g. \"BOARD_TREASURER\"."
+  roleCode: String!
+  "Defaults to the committee's start."
+  startDate: Date
+  endDate: Date
+}
+
+"Omitted fields stay unchanged; null clears a date. Set endDate to end a term and keep the history."
+input UpdateCommitteeMemberInput {
+  roleCode: String
+  startDate: Date
+  endDate: Date
 }
 
 "Give either personId (an existing person) or person (creates the person in the same step)."
@@ -498,11 +751,11 @@ input UpdateUnitTransactionInput {
 }
 
 input CreateRoleInput {
+  "Uppercase letters, digits and _, starting with a letter, e.g. \"BOARD_SECRETARY\"."
   code: String!
   name: String!
   description: String!
-  "Defaults to false."
-  isBoard: Boolean
+  committeeType: CommitteeType!
   maxHolders: Int
   sortOrder: Int
 }
@@ -511,24 +764,11 @@ input UpdateRoleInput {
   code: String
   name: String
   description: String
-  isBoard: Boolean
+  "Fails with CONFLICT while anyone holds the role."
+  committeeType: CommitteeType
   "null removes the limit."
   maxHolders: Int
   sortOrder: Int
-}
-
-input AssignRoleInput {
-  personId: ID!
-  "e.g. \"BOARD_TREASURER\""
-  roleCode: String!
-  serviceStart: Date
-  serviceEnd: Date
-}
-
-"Omitted fields stay unchanged; null clears a date. Set serviceEnd to end a term."
-input UpdateRoleAssignmentInput {
-  serviceStart: Date
-  serviceEnd: Date
 }
 
 input CreateAnnouncementInput {
@@ -547,8 +787,11 @@ input CreateDocumentInput {
   "Lowercase slug segments joined by '/', e.g. \"bylaws/amendments\"."
   namespacePrefix: String!
   kind: DocumentKind!
+  "Defaults to GENERAL."
+  type: DocumentType
   title: String!
   description: String
+  "For kind LINK, the outside address. For kind FILE, the filePath from createDocumentUpload, once the upload is done."
   url: String!
   sortOrder: Int
   "Give both or neither. Neither makes a generic document."
@@ -585,6 +828,7 @@ input UpdateDocumentSectionInput {
 input UpdateDocumentInput {
   namespacePrefix: String
   kind: DocumentKind
+  type: DocumentType
   title: String
   description: String
   url: String
@@ -666,7 +910,16 @@ type Mutation {
   updatePerson(id: ID!, input: UpdatePersonInput!): Person!
   "Admin accounts only. Permission to upload a photo for this person straight to S3. contentType: image/webp, image/jpeg or image/png; the file must be 2 MB or less."
   createPersonPhotoUpload(personId: ID!, contentType: String!): PhotoUpload!
-  "Also removes the person's ownership and residence records. Fails with CONFLICT while the person has documents."
+  """
+  Create or update a person and add their unit links in one transaction (see SavePersonInput).
+  BAD_USER_INPUT for an unknown id or unit, a unit listed twice, a missing name on create, or units for an archived person.
+  """
+  savePerson(input: SavePersonInput!): Person!
+  "Archive a person who left: they and their unit links and roles stay in the database but are hidden. archivedAt defaults to now and can't be in the future; archiving an archived person keeps the first date."
+  archivePerson(id: ID!, archivedAt: DateTime): Person!
+  "Make an archived person active again, with their links and roles."
+  unarchivePerson(id: ID!): Person!
+  "Permanently delete a person entered by mistake (to keep history, archive instead). Also removes their ownership, residence and role records and their photo; ledger entries stay without the person. Fails with CONFLICT while the person has documents."
   deletePerson(id: ID!): Person!
 
   createUnit(input: CreateUnitInput!): Unit!
@@ -694,14 +947,35 @@ type Mutation {
   "Fails with CONFLICT while anyone holds the role, including past terms."
   deleteRole(id: ID!): Role!
 
+  createBuilding(input: CreateBuildingInput!): Building!
+  updateBuilding(id: ID!, input: UpdateBuildingInput!): Building!
+  "Fails with CONFLICT while the building has units, committees or documents."
+  deleteBuilding(id: ID!): Building!
+
+  "Starts a period of a committee type. CONFLICT if that type already has a period starting that day in the building."
+  createCommittee(input: CreateCommitteeInput!): Committee!
+  "BAD_USER_INPUT if members' dates would fall outside the new period."
+  updateCommittee(id: ID!, input: UpdateCommitteeInput!): Committee!
+  "Fails with CONFLICT while the committee has members or documents."
+  deleteCommittee(id: ID!): Committee!
+
   """
-  Puts a person in a role. Board roles require the person to own a unit; roles with maxHolders
-  can't have more people serving at the same time (CONFLICT).
+  Seats a person on a committee in a role. The role must be of the committee's type; BOARD members must own a unit;
+  the person must be active; the dates must be within the committee's period. CONFLICT when the role's maxHolders,
+  the committee's maxMembers, or the person's own seat on the committee overlaps those dates.
   """
-  assignRole(input: AssignRoleInput!): RoleAssignment!
-  updateRoleAssignment(id: ID!, input: UpdateRoleAssignmentInput!): RoleAssignment!
-  "Deletes the record. To end a term and keep the history, set serviceEnd instead."
-  removeRoleAssignment(id: ID!): RoleAssignment!
+  addCommitteeMember(input: AddCommitteeMemberInput!): CommitteeMember!
+  "Same rules as addCommitteeMember."
+  updateCommitteeMember(id: ID!, input: UpdateCommitteeMemberInput!): CommitteeMember!
+  "Deletes the record. To end a term and keep the history, set endDate instead."
+  removeCommitteeMember(id: ID!): CommitteeMember!
+
+  "Creates the person's account and sends Cognito's invitation email (7 days). BAD_USER_INPUT: unknown or archived person, or no email. CONFLICT: already has an account, or the email is used by another account."
+  invitePerson(personId: ID!, isAdmin: Boolean = false): Person!
+  "Sends a new invitation email (new temporary password, 7 more days). CONFLICT unless INVITED or EXPIRED."
+  resendInvite(personId: ID!): Person!
+  "Removes the person's account and sign-in; the person stays and can be invited again. CONFLICT without an account, or for your own."
+  removeAccess(personId: ID!): Person!
 
   createAnnouncement(input: CreateAnnouncementInput!): Announcement!
   updateAnnouncement(id: ID!, input: UpdateAnnouncementInput!): Announcement!
@@ -709,8 +983,14 @@ type Mutation {
 
   createDocument(input: CreateDocumentInput!): Document!
   updateDocument(id: ID!, input: UpdateDocumentInput!): Document!
-  "Also deletes its sections."
+  "Deletes the document: it no longer appears anywhere, and later calls with its id act as if it never existed."
   deleteDocument(id: ID!): Document!
+  "Hides the document from lists (filterByStatus: ARCHIVED or ALL shows it). archivedAt defaults to now and can't be in the future; archiving an archived document keeps the first date."
+  archiveDocument(id: ID!, archivedAt: DateTime): Document!
+  "Shows an archived document in lists again."
+  unarchiveDocument(id: ID!): Document!
+  "A one-time permission to upload one file straight to S3 (any file type, up to 25 MB). Then save it with createDocument or updateDocument, url: filePath."
+  createDocumentUpload(input: CreateDocumentUploadInput!): DocumentUpload!
 
   addDocumentSection(input: AddDocumentSectionInput!): DocumentSection!
   updateDocumentSection(id: ID!, input: UpdateDocumentSectionInput!): DocumentSection!

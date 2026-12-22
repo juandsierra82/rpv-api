@@ -6,6 +6,7 @@ import { env, isProduction } from './config/env.ts'
 import { createApp } from './app.ts'
 import { createPrismaClient } from './db/prisma.ts'
 import { createS3Files, localFileStore, type FileStorage } from './fileStore.ts'
+import { createCognitoAdmin } from './auth/cognitoAdmin.ts'
 import type { PrismaClient } from './generated/prisma/client.ts'
 
 function createAuthProvider(prisma: PrismaClient): AuthService {
@@ -48,6 +49,11 @@ const files = createFiles()
 const prisma = createPrismaClient(env.databaseUrl, env.logDbQueries)
 const signInLinks = createSignInLinkService(prisma, env.signInLinkSecret, env.frontendUrl)
 
+const cognitoAdmin =
+  env.authProvider === 'cognito' && env.cognito.userPoolId
+    ? createCognitoAdmin({ userPoolId: env.cognito.userPoolId, region: env.awsRegion })
+    : null
+
 const { httpServer, apollo } = await createApp({
   prisma,
   authService: withSignInLinks(createAuthProvider(prisma), signInLinks),
@@ -55,6 +61,7 @@ const { httpServer, apollo } = await createApp({
   corsOrigins: env.corsOrigins,
   files: files.handler,
   fileStorage: files.storage,
+  cognitoAdmin,
   apiUrl: env.apiUrl,
   isProduction,
 })

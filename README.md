@@ -11,7 +11,7 @@ GraphQL API for the Royal Palm Villas Condominiums website ([`rpv-frontend`](../
 | `GET /auth/me` | The current user for the Bearer token sent; 401 without a valid one (see section 9). |
 | `GET /files/...` | Document files (e.g. `/files/bylaws/rpv-rules-and-regulations.pdf`) from `FILES_DIR`; 401 without a valid Bearer token. |
 
-Plans and decisions are in [`intents/`](intents): the first version in [`intents/initial-mvp.md`](intents/initial-mvp.md), the board and roles in [`intents/board-and-roles.md`](intents/board-and-roles.md), authentication in [`intents/authentication.md`](intents/authentication.md). Setting up and managing sign-in (AWS Cognito) by hand: [`AWS-Cognito-Management.md`](AWS-Cognito-Management.md).
+Plans and decisions are in [`intents/`](intents): the first version in [`intents/initial-mvp.md`](intents/initial-mvp.md), the board and roles in [`intents/board-and-roles.md`](intents/board-and-roles.md) (now committees: [`intents/buildings-committees.md`](intents/buildings-committees.md)), authentication in [`intents/authentication.md`](intents/authentication.md). Setting up and managing sign-in (AWS Cognito) by hand: [`AWS-Cognito-Management.md`](AWS-Cognito-Management.md).
 
 ---
 
@@ -100,10 +100,10 @@ yarn db:seed <file.json>    # any seed file in the same format
 ```
 
 - **The real data stays out of git:** `data-assets/` (the source files: directory and PDFs), `local-seeds/` (the seed file built from them) and `storage/` (the files the API serves) are all git-ignored. `seeds/` is committed and empty for now, ready for randomized sample data.
-- **Runner:** [`scripts/seed.ts`](scripts/seed.ts) loads one JSON file in a single transaction: `people` (each with a `key`), `units` (owners and residents refer to people by key), `documents`, `users`, `roles` and `roleAssignments` (`{ "person": key, "role": code, "serviceStart"?, "serviceEnd"? }`).
+- **Runner:** [`scripts/seed.ts`](scripts/seed.ts) loads one JSON file in a single transaction: `people` (each with a `key`), `units` (owners and residents refer to people by key), `documents` (with a `type`), `users`, `roles` (with a `committeeType`), `committees` and `committeeMembers` (`{ "committee": type, "person": key, "role": code, "startDate"?, "endDate"? }`). A top-level `building` holds every unit and committee.
   - Emails are lowercased.
   - For a FILE document, the runner copies `file.source` to `FILES_DIR/file.storedAs`, and its URL becomes `/files/<storedAs>`.
-- **It never overwrites:** it refuses to run while `units`, `people`, `users`, `documents` or `roles` have rows. To re-seed, run `yarn db:reset` first.
+- **It never overwrites:** it refuses to run while `units`, `people`, `users`, `documents`, `roles` or `buildings` have rows. To re-seed, run `yarn db:reset` first.
 
 ## 5. Run the server
 
@@ -292,22 +292,39 @@ curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKE
 
 Deleting a unit or person also deletes their ownership and residence records. Deleting a person unlinks (but keeps) their user account.
 
+**People: save, archive, delete** (`intents/people-management.md`):
+
+- `savePerson(input)` creates (no `id`) or updates (with `id`) a person and **adds** unit links in one transaction. `units: [{ unitId, relation: OWNER | OWNER_RESIDENT | TENANT | OTHER, since }]`; units the person is already linked to are left alone.
+- `archivePerson(id, archivedAt?)` is for people who left. It sets `archivedAt` (default now) and hides the person, their unit links and roles everywhere: `people`, `Unit.owners/residents/tenants`, the unit counts, `Role.holders` and the board. Nothing is deleted. `unarchivePerson(id)` brings them back.
+- Lists take `filterByStatus: ACTIVE | ARCHIVED | ALL` (default `ACTIVE`), e.g. `people(filterByStatus: ARCHIVED)`. `person(id)` finds anyone, with their full history.
+- `deletePerson(id)` is for mistakes: permanent, removes their links, roles and photo.
+
+```bash
+curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
+  "query": "mutation ($input: SavePersonInput!) { savePerson(input: $input) { id name ownedUnitNumbers residenceUnitNumbers } }",
+  "variables": { "input": { "name": "Ana Ruiz", "phone": "(305) 555-0123", "units": [ { "unitId": "<unit id>", "relation": "OWNER_RESIDENT", "since": "2024-03-01" } ] } }
+}' | jq
+```
+
 ### All operations
 
 | Model | Queries | Mutations |
 |---|---|---|
 | Auth | `me`, `signInLinks` | `login` (mock only), `createSignInLink`, `redeemSignInLink`, `revokeSignInLink` |
 | User | `users`, `user(id)` | `createUser`, `updateUser`, `deleteUser` |
-| Person | `people`, `person(id)` | `createPerson`, `updatePerson`, `deletePerson` |
-| Unit | `units(floor)`, `unit(number)` | `createUnit`, `updateUnit`, `deleteUnit` |
+| Person | `people(filterByStatus)`, `person(id)` | `savePerson`, `archivePerson`, `unarchivePerson`, `createPerson`, `updatePerson`, `createPersonPhotoUpload`, `deletePerson` |
+| Building | `buildings`, `building(id)`, `Building.units` / `committees` / `committee(type)` / `documents` | `createBuilding`, `updateBuilding`, `deleteBuilding` |
+| Unit | `units(floor)`, `unit(number, buildingId)` | `createUnit`, `updateUnit`, `deleteUnit` |
 | Unit owner | via `Unit.owners` / `Person.ownerships` | `addUnitOwner`, `updateUnitOwner`, `removeUnitOwner` |
 | Unit resident | via `Unit.residents` / `Person.residences` | `addUnitResident`, `updateUnitResident`, `removeUnitResident` |
 | Unit ledger | `Unit.balanceCents`, `Unit.transactions`, `unitTransaction(id)` | `createUnitTransaction`, `updateUnitTransaction`, `deleteUnitTransaction` |
 | Role | `roles`, `role(code)`, `Role.holders(current)` | `createRole`, `updateRole`, `deleteRole` |
-| Board | `board(asOf)`, `boardMember(id)` | via role assignments: `assignRole`, `updateRoleAssignment`, `removeRoleAssignment` |
-| Role assignment | `Person.roles(current)`, `Person.isMember`, `Role.holders` | `assignRole`, `updateRoleAssignment`, `removeRoleAssignment` |
+| Committee | `committeeById(id)`, `Committee.members(current)` | `createCommittee`, `updateCommittee`, `deleteCommittee` |
+| Committee member | `Committee.members`, `Person.committeeMemberships(current)` | `addCommitteeMember`, `updateCommitteeMember`, `removeCommitteeMember` |
+| Board | `board(asOf)`, `boardMember(id)` | via the BOARD committee's members |
+| Access (invites) | `Person.access` | `invitePerson`, `resendInvite`, `removeAccess` |
 | Announcement | `announcements`, `announcement(id)` | `createAnnouncement`, `updateAnnouncement`, `deleteAnnouncement` |
-| Document | `documents(namespacePrefix)`, `document(id)`, `documentFolders(namespacePrefix)`, `Unit.documents`, `Person.documents` | `createDocument`, `updateDocument`, `deleteDocument`, `addDocumentSection`, `updateDocumentSection`, `removeDocumentSection` |
+| Document | `documents(namespacePrefix)`, `document(id)`, `documentFolders(namespacePrefix)`, `resourceDocuments(resourceType, resourceId, type)`, `Unit.documents`, `Person.documents` | `createDocumentUpload`, `createDocument`, `updateDocument`, `archiveDocument`, `unarchiveDocument`, `deleteDocument`, `addDocumentSection`, `updateDocumentSection`, `removeDocumentSection` |
 
 The full schema with descriptions is in [`src/graphql/schema.graphql`](src/graphql/schema.graphql). Apollo Sandbox at http://localhost:4000/graphql lets you browse it and build queries in the browser.
 
@@ -364,28 +381,34 @@ SELECT date, title FROM announcements ORDER BY date DESC LIMIT 5;
 
 ## 8. Data model
 
+The full reference (every model, field, rule and enum) is in [`DATA_MODEL.md`](DATA_MODEL.md). A summary:
+
 ```
 users ──(0..1)── people ──< unit_owners    >── units
                    │    └─< unit_residents >──┘   │
                    └─(person)──< unit_transactions >┘
                    │              └─ applies_to → another unit_transactions row
-                   └──< person_roles >── roles
+                   └──< committee_members >── roles
+buildings ──< units           │
+          └──< committees ──<─┘
 announcements            documents ──< document_sections
 ```
 
 | Table | Key columns |
 |---|---|
-| `users` | `email` (unique), `name`, `is_admin` (default false), `person_id` (optional, unique link to a person) |
+| `users` | `email` (unique), `name`, `is_admin` (default false), `person_id` (optional, unique link to a person), `invite_sent_at` |
 | `people` | `name`, `email`, `phone`, `photo_url` |
-| `units` | `number` (unique, e.g. "101"), `floor` |
+| `buildings` | `name` (indexed), `street`, `city`, `state`, `zip`, `phone` |
+| `units` | `building_id`, `number` (unique per building, e.g. "101"), `floor` |
 | `unit_owners` | `unit_id`, `person_id`, `owner_since`; one row per (unit, person) |
 | `unit_residents` | `unit_id`, `person_id`, `resident_since`, `type` (`OWNER` / `TENANT` / `OTHER`); one row per (unit, person) |
 | `unit_transactions` | `unit_id`, `kind` (`CHARGE` / `PAYMENT`), `category`, `amount_cents`, `date`, `year` (generated), `due_date`, `description`, `notes`, `person_id`, `paid_by`, `method`, `reference`, `applies_to_id` (another entry of the same unit) |
 | `announcements` | `date`, `title`, `body` |
-| `documents` | `namespace_prefix` (indexed slug path), `kind` (`FILE` / `LINK`), `title`, `description`, `url`, `sort_order`, `resource_type` (`UNIT` / `PERSON`), `resource_id` |
+| `documents` | `namespace_prefix` (indexed slug path), `kind` (`FILE` / `LINK`), `title`, `description`, `url`, `sort_order`, `archived_at`, `deleted_at`, `type` (`GENERAL` / `MINUTE` / `FINANCIAL` / `LEGAL` / `NOTICE` / `OFFICIAL`), `resource_type` (`UNIT` / `PERSON` / `BUILDING` / `COMMITTEE`), `resource_id` |
 | `document_sections` | `document_id`, `label` (e.g. "§ 718.111"), `title`, `url`, `sort_order`; deleted with their document |
-| `roles` | `code` (unique, e.g. `BOARD_PRESIDENT`), `name` (the title), `description`, `is_board`, `max_holders` (null = no limit), `sort_order` |
-| `person_roles` | `person_id`, `role_id`, `service_start`, `service_end` (dates, both optional); deleted with their person |
+| `committees` | `building_id`, `type` (`BOARD` / `DISCIPLINARY` / `BUILDING_MANAGEMENT`), `name`, `description`, `start_date`, `end_date`, `max_members`; unique (building, type, start date) |
+| `roles` | `code` (unique, e.g. `BOARD_PRESIDENT`), `name` (the title), `description`, `committee_type`, `max_holders` (null = no limit), `sort_order` |
+| `committee_members` | `committee_id`, `person_id`, `role_id`, `start_date`, `end_date` (dates, optional); deleted with their committee or person |
 
 Every table has a UUID `id`, `created_at` and `updated_at`. A resident's `isOwner` field in GraphQL is worked out from `unit_owners`; it isn't stored.
 
@@ -393,21 +416,26 @@ Every table has a UUID `id`, `created_at` and `updated_at`. A resident's `isOwne
 
 **Documents:**
 - **Path:** each document has one path, `namespacePrefix`: lowercase slugs joined by `/`, e.g. `bylaws` or `bylaws/amendments`. Many documents can share a path. Folder names come from the last segment (`sublease-templates` → "Sublease Templates"). Asking for `bylaws` also returns `bylaws/amendments`, but not `bylaws-old`.
-- **Owner:** a document is generic (no resource), or belongs to one unit or one person (`resourceType` + `resourceId`). Only generic documents appear in `documents` and `documentFolders`. A unit's or person's documents appear under `Unit.documents` / `Person.documents`.
+- **Owner:** a document is generic (no resource), or belongs to one unit, person, building or committee (`resourceType` + `resourceId`). `resourceDocuments(resourceType, resourceId, type?)` lists them; `type` (default `GENERAL`) says what kind of document it is, e.g. `MINUTE`. Only generic documents appear in `documents` and `documentFolders`. A unit's or person's documents appear under `Unit.documents` / `Person.documents`.
 - **No foreign key:** `resourceId` points to a unit or a person depending on `resourceType`, so the database can't check it. The API checks the record exists, and refuses to delete a unit or person that still has documents (`CONFLICT`).
+- **Uploads, archive, delete** (plan: [`intents/document-uploads.md`](intents/document-uploads.md)): admins upload any file type up to 25 MB straight to S3 with `createDocumentUpload`, then save the `filePath` as the document's url. `archiveDocument` hides a document from lists (`filterByStatus: ARCHIVED | ALL` shows it). `deleteDocument` only sets `deleted_at`: the API then hides the document everywhere, and its file stays in S3. Files that could run code in a browser (HTML, SVG, scripts) are served as downloads.
 - **Sections:** a document can list links to its parts, e.g. the sections of a statute (`label` "§ 718.111", `title` "The association"). Read them with `Document.sections`, in `sortOrder`. Create them with the document (`sections` in `createDocument`) or one at a time (`addDocumentSection`).
 
-**Board and roles** (plan: [`intents/board-and-roles.md`](intents/board-and-roles.md)):
-- **Roles are rows:** President, VP, Treasurer, Associate and Building Supervisor are seeded. A new kind (e.g. a committee) is a new row, added with `createRole`.
-- **Membership isn't a role:** `Person.isMember` is true when the person owns a unit.
-- **Service dates:** an assignment serves today when `serviceStart` is empty or ≤ today and `serviceEnd` is empty or ≥ today. End a term with `updateRoleAssignment(id, { serviceEnd })`. The record stays, and `holders(current: false)` / `Person.roles(current: false)` include it.
-- **Rules:**
-  - board roles (`isBoard`) need a person who owns a unit
-  - `maxHolders` limits how many people serve in overlapping periods (1 for President, VP and Treasurer)
-  - a person can't hold the same role twice in overlapping periods
-- **`board`:** returns `BoardMember` entries, flattened for display with the frontend's field names: `id`, `name`, `title` (the role name), `unit` (e.g. "304", or "203, 204" for someone owning two), `email`, `phone`, `photoUrl`. Also `personId`, `roleCode`, `unitNumbers`, `serviceStart`, `serviceEnd` and `person`.
-  - Order: President first (role `sortOrder`), then by name.
-  - `board(asOf: "2026-01-01")` shows the board on another day; `boardMember(id)` returns one seat.
+**Buildings and committees** (plan: [`intents/buildings-committees.md`](intents/buildings-committees.md)):
+- **Building:** `name`, a structured address (`street`, `city`, `state`, `zip`; `address` joins them) and an optional `phone`. Every unit belongs to one building; unit numbers are unique per building. The seed has one: Royal Palm Villas. `building` (no id) returns it; `Building.units` loads the units with their active owner and resident counts in one query.
+- **Committees:** a committee is one period of a `CommitteeType` (`BOARD`, `DISCIPLINARY`, `BUILDING_MANAGEMENT`): `name`, `description`, `startDate`, optional `endDate` and `maxMembers`. One per (building, type, startDate). The seed starts all three on 2027-01-01 with no end; the board allows 12 members, disciplinary 3.
+- **The current committee** of a type is the latest started on or before today, else the next upcoming one: `Building.committee(type, asOf?)` and `board(asOf?)`.
+- **Roles belong to a committee type** (`committeeType`): the board has President, VP, Treasurer, Secretary (one each) and Associates; disciplinary a Chair (one) and Members; building management the Supervisor and Members. A role's `code` is unique: uppercase letters, digits and `_`.
+- **Members** (`CommitteeMember`): a person in a role on one committee, with optional `startDate` / `endDate` (empty = the committee's own dates). Add them with `addCommitteeMember`; end a term with `updateCommitteeMember(id, { endDate })`.
+- **Rules** (checked in a transaction that locks the committee, so two admins can't both take the last seat):
+  - the role's committee type matches the committee; the person is active; board members own a unit
+  - dates lie within the committee's period
+  - counted among seats that overlap in time: a person holds one seat per committee, a role allows `maxHolders`, the committee `maxMembers`
+  - a role or committee that still has seats can't be deleted (`CONFLICT`)
+- **`board`:** the current BOARD committee's seats on that day (an upcoming committee shows its starting members), as `BoardMember` entries flattened for display: `id`, `name`, `title` (the role name), `unit` (e.g. "203, 204"), `email`, `phone`, `photoUrl`, plus `personId`, `roleCode`, `unitNumbers`, `serviceStart`, `serviceEnd` and `person`. Ordered by role, then name.
+- **Membership isn't a seat:** `Person.isMember` is true when an active person owns a unit. `Person.committeeMemberships(current)` lists their seats.
+
+**Invites** (plan: [`intents/invites.md`](intents/invites.md)): `invitePerson(personId, isAdmin)` creates the person's account and has Cognito email them a temporary password (valid 7 days). `resendInvite` sends a new one; `removeAccess` deletes the account. `Person.access` (admins only) gives `status` (`NOT_INVITED`, `INVITED`, `EXPIRED`, `ACTIVE` once they've signed in), `isAdmin`, `invitedAt` and `inviteExpiresAt`. With mock sign-in nothing is emailed. Archived people can't sign in.
 
 ## 9. Authentication and permissions
 

@@ -75,7 +75,10 @@ describe('cognito auth service', () => {
     await expect(service.authenticate(request('token'))).resolves.toEqual(row)
     expect(verify).toHaveBeenCalledWith('token')
     expect(prisma.userIdentity.findUnique).toHaveBeenCalledWith({ where: { sub: 'sub-1' } })
-    expect(prisma.user.findUnique).toHaveBeenCalledWith({ where: { id: 'u1' } })
+    expect(prisma.user.findUnique).toHaveBeenCalledWith({
+      where: { id: 'u1' },
+      include: { person: { select: { archivedAt: true } } },
+    })
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -97,7 +100,10 @@ describe('cognito auth service', () => {
       'https://example.auth.us-east-1.amazoncognito.com/oauth2/userInfo',
       { headers: { Authorization: 'Bearer token' } },
     )
-    expect(prisma.user.findUnique).toHaveBeenCalledWith({ where: { email: 'jane@example.com' } })
+    expect(prisma.user.findUnique).toHaveBeenCalledWith({
+      where: { email: 'jane@example.com' },
+      include: { person: { select: { archivedAt: true } } },
+    })
     expect(prisma.userIdentity.upsert).toHaveBeenCalledWith({
       where: { sub: 'sub-1' },
       create: { sub: 'sub-1', userId: 'u1' },

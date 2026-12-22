@@ -9,6 +9,7 @@ import type { AuthService } from './auth/authService.ts'
 import { authenticate, requireUser } from './auth/middleware.ts'
 import { fileAccess } from './fileAccess.ts'
 import type { FileStorage } from './fileStore.ts'
+import type { CognitoAdmin } from './auth/cognitoAdmin.ts'
 import {
   depthLimit,
   filesLimit,
@@ -36,6 +37,8 @@ export interface AppOptions {
   files: RequestHandler
   /** Uploads straight to S3; null with FILES_STORAGE=local. */
   fileStorage: FileStorage | null
+  /** Cognito accounts for invites; null with mock sign-in. */
+  cognitoAdmin: CognitoAdmin | null
   apiUrl: string
   isProduction: boolean
 }
@@ -54,6 +57,7 @@ export async function createApp({
   corsOrigins,
   files,
   fileStorage,
+  cognitoAdmin,
   apiUrl,
   isProduction,
 }: AppOptions) {
@@ -107,6 +111,7 @@ export async function createApp({
           requestLog: res.locals.requestLog,
           apiUrl,
           fileStorage,
+          cognitoAdmin,
           documentsByResource: createDocumentsByResource(prisma),
         }),
     }),

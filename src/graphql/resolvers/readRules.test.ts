@@ -51,16 +51,44 @@ describe('read rules', () => {
     ['PERSON', 'canReadPerson'],
   ] as const)("make a %s's document FORBIDDEN", async (resourceType, check) => {
     const prisma = mockPrisma()
-    prisma.document.findUnique.mockResolvedValue({ id: 'd1', resourceType, resourceId: 'r1' })
+    prisma.document.findFirst.mockResolvedValue({ id: 'd1', resourceType, resourceId: 'r1' })
     const context = restricted(prisma)
     await expectGraphQLError(run(documentQueries.document, {}, { id: 'd1' }, context), 'FORBIDDEN')
     expect(context.access[check]).toHaveBeenCalledWith('r1')
   })
 
+  it.each([
+    ['UNIT', 'canReadUnit'],
+    ['PERSON', 'canReadPerson'],
+  ] as const)('return no %s documents from resourceDocuments', async (resourceType, check) => {
+    const prisma = mockPrisma()
+    const context = restricted(prisma)
+    await expect(
+      run(documentQueries.resourceDocuments, {}, { resourceType, resourceId: 'r1' }, context),
+    ).resolves.toEqual([])
+    expect(prisma.document.findMany).not.toHaveBeenCalled()
+    expect(context.access[check]).toHaveBeenCalledWith('r1')
+  })
+
+  it.each(['BUILDING', 'COMMITTEE'])(
+    'leave %s documents open to signed-in users',
+    async (resourceType) => {
+      const prisma = mockPrisma()
+      const owned = { id: 'd1', resourceType, resourceId: 'r1' }
+      prisma.document.findFirst.mockResolvedValue(owned)
+      prisma.document.findMany.mockResolvedValue([owned])
+      const context = restricted(prisma)
+      await expect(run(documentQueries.document, {}, { id: 'd1' }, context)).resolves.toBe(owned)
+      await expect(
+        run(documentQueries.resourceDocuments, {}, { resourceType, resourceId: 'r1' }, context),
+      ).resolves.toEqual([owned])
+    },
+  )
+
   it('leave generic documents open', async () => {
     const prisma = mockPrisma()
     const generic = { id: 'd1', resourceType: null, resourceId: null }
-    prisma.document.findUnique.mockResolvedValue(generic)
+    prisma.document.findFirst.mockResolvedValue(generic)
     await expect(run(documentQueries.document, {}, { id: 'd1' }, restricted(prisma))).resolves.toBe(
       generic,
     )

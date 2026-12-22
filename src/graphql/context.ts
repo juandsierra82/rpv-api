@@ -1,5 +1,6 @@
 import type { SignInLinkService } from '../auth/signInLinks.ts'
 import type { AuthService, AuthUser } from '../auth/authService.ts'
+import type { CognitoAdmin } from '../auth/cognitoAdmin.ts'
 import type { FileStorage } from '../fileStore.ts'
 import type { PrismaClient } from '../generated/prisma/client.ts'
 import type { RequestLog } from '../logging/requestLogger.ts'
@@ -19,4 +20,6 @@ export interface GraphQLContext {
   documentsByResource: DocumentsByResource
   /** Uploads straight to S3 and checks on stored files; null with FILES_STORAGE=local. */
   fileStorage: FileStorage | null
+  /** Creates and removes Cognito sign-in accounts for invites; null with AUTH_PROVIDER=mock. */
+  cognitoAdmin: CognitoAdmin | null
 }

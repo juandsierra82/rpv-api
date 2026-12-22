@@ -113,7 +113,7 @@ describe('sign-in links', () => {
       run(
         authMutations.createSignInLink,
         {},
-        { input: { recipientEmail: 'guest@example.com', note: 'audit' } },
+        { input: { recipientEmail: 'guest@example.com', note: 'audit', maxUses: 4 } },
         context,
       ),
     ).resolves.toEqual({ url: 'http://x/sign-in-link#token=t', link: stored })
@@ -121,15 +121,22 @@ describe('sign-in links', () => {
       createdById: 'admin',
       recipientEmail: 'guest@example.com',
       note: 'audit',
+      maxUses: 4,
     })
   })
 
-  it('createSignInLink rejects a bad recipient email and non-admins', async () => {
+  it('createSignInLink rejects a bad recipient email, maxUses outside 1 to 50, and non-admins', async () => {
     const context = mockContext(mockPrisma(), { currentUser: admin })
     await expectGraphQLError(
       run(authMutations.createSignInLink, {}, { input: { recipientEmail: 'nope' } }, context),
       'BAD_USER_INPUT',
     )
+    for (const maxUses of [0, 51, 1.5]) {
+      await expectGraphQLError(
+        run(authMutations.createSignInLink, {}, { input: { maxUses } }, context),
+        'BAD_USER_INPUT',
+      )
+    }
     await expectGraphQLError(
       run(
         authMutations.createSignInLink,

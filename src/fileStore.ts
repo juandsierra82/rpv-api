@@ -1,3 +1,4 @@
+import { extname } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import {
@@ -16,9 +17,42 @@ import { log } from './logging/requestLogger.ts'
  * Unknown files fall through to the 404 handler in both stores.
  */
 
+/**
+ * Files are served from the site's own address, and admins can upload any file type. A browser
+ * would run an uploaded HTML or SVG file as part of the site, so only types that can't run code
+ * open in the browser; everything else downloads. `nosniff` stops browsers guessing a riskier type.
+ */
+const INLINE_TYPES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'text/plain',
+])
+const INLINE_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.txt'])
+
+export function opensInBrowser(contentType: string | undefined): boolean {
+  const base = (contentType ?? '').split(';')[0]?.trim().toLowerCase() ?? ''
+  return INLINE_TYPES.has(base)
+}
+
+function setSafetyHeaders(res: Response, inline: boolean) {
+  res.set('X-Content-Type-Options', 'nosniff')
+  if (!inline) res.set('Content-Disposition', 'attachment')
+}
+
 /** Files from a folder on this machine (FILES_STORAGE=local). */
 export function localFileStore(dir: string): RequestHandler {
-  return express.static(dir, { index: false, dotfiles: 'deny', fallthrough: true })
+  return express.static(dir, {
+    index: false,
+    dotfiles: 'deny',
+    fallthrough: true,
+    setHeaders: (res, filePath) => {
+      const extension = extname(filePath).toLowerCase()
+      setSafetyHeaders(res, INLINE_EXTENSIONS.has(extension))
+    },
+  })
 }
 
 /** A one-time permission to upload one object straight to S3 (a presigned POST). */
@@ -173,6 +207,7 @@ interface ObjectHeaders {
 
 function setHeaders(res: Response, object: ObjectHeaders) {
   if (object.ContentType) res.type(object.ContentType)
+  setSafetyHeaders(res, opensInBrowser(object.ContentType))
   if (object.ContentLength !== undefined) res.set('Content-Length', String(object.ContentLength))
   if (object.ETag) res.set('ETag', object.ETag)
   if (object.LastModified) res.set('Last-Modified', object.LastModified.toUTCString())

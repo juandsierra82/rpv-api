@@ -7,6 +7,7 @@ import {
   run,
 } from '../../test/helpers.ts'
 import { Unit, UnitOwner, UnitResident, unitMutations, unitQueries } from './units.ts'
+import { unitCountsInclude } from './buildings.ts'
 
 const link = { id: 'l1', unitId: 'u1', personId: 'p1' }
 const person = {
@@ -22,31 +23,60 @@ describe('unit queries', () => {
     const prisma = mockPrisma()
     prisma.unit.findMany.mockResolvedValue([])
     await run(unitQueries.units, {}, {}, mockContext(prisma))
-    expect(prisma.unit.findMany).toHaveBeenLastCalledWith({ where: {}, orderBy: { number: 'asc' } })
+    expect(prisma.unit.findMany).toHaveBeenLastCalledWith({
+      where: {},
+      orderBy: { number: 'asc' },
+      include: unitCountsInclude,
+    })
     await run(unitQueries.units, {}, { floor: 2 }, mockContext(prisma))
     expect(prisma.unit.findMany).toHaveBeenLastCalledWith({
       where: { floor: 2 },
       orderBy: { number: 'asc' },
+      include: unitCountsInclude,
     })
   })
 
-  it('unit finds one by number', async () => {
+  it('unit finds one by number in a building', async () => {
     const prisma = mockPrisma()
-    await run(unitQueries.unit, {}, { number: '101' }, mockContext(prisma))
-    expect(prisma.unit.findUnique).toHaveBeenCalledWith({ where: { number: '101' } })
+    await run(unitQueries.unit, {}, { number: '101', buildingId: 'b1' }, mockContext(prisma))
+    expect(prisma.unit.findUnique).toHaveBeenCalledWith({
+      where: { buildingId_number: { buildingId: 'b1', number: '101' } },
+    })
+  })
+
+  it('unit without a building finds the only match, and refuses an ambiguous number', async () => {
+    const prisma = mockPrisma()
+    prisma.unit.findMany.mockResolvedValueOnce([{ id: 'u1' }]).mockResolvedValueOnce([])
+    await expect(
+      run(unitQueries.unit, {}, { number: '101' }, mockContext(prisma)),
+    ).resolves.toEqual({
+      id: 'u1',
+    })
+    expect(prisma.unit.findMany).toHaveBeenCalledWith({ where: { number: '101' }, take: 2 })
+    await expect(
+      run(unitQueries.unit, {}, { number: '999' }, mockContext(prisma)),
+    ).resolves.toBeNull()
+
+    prisma.unit.findMany.mockResolvedValue([{ id: 'u1' }, { id: 'u2' }])
+    await expectGraphQLError(
+      run(unitQueries.unit, {}, { number: '101' }, mockContext(prisma)),
+      'BAD_USER_INPUT',
+      /buildingId/,
+    )
   })
 })
 
 describe('unit mutations', () => {
-  it('createUnit stores the input', async () => {
+  it('createUnit stores the input in an existing building', async () => {
     const prisma = mockPrisma()
-    await run(
-      unitMutations.createUnit,
-      {},
-      { input: { number: '101', floor: 1 } },
-      mockContext(prisma),
+    const input = { buildingId: 'b1', number: '101', floor: 1 }
+    prisma.building.findUnique.mockResolvedValueOnce({ id: 'b1' }).mockResolvedValueOnce(null)
+    await run(unitMutations.createUnit, {}, { input }, mockContext(prisma))
+    expect(prisma.unit.create).toHaveBeenCalledWith({ data: input })
+    await expectGraphQLError(
+      run(unitMutations.createUnit, {}, { input }, mockContext(prisma)),
+      'BAD_USER_INPUT',
     )
-    expect(prisma.unit.create).toHaveBeenCalledWith({ data: { number: '101', floor: 1 } })
   })
 
   it.each(['number', 'floor'])('updateUnit rejects a null %s', async (field) => {
@@ -92,7 +122,7 @@ describe('unit mutations', () => {
       /documents/,
     )
     expect(prisma.document.count).toHaveBeenCalledWith({
-      where: { resourceType: 'UNIT', resourceId: 'u1' },
+      where: { resourceType: 'UNIT', resourceId: 'u1', deletedAt: null },
     })
     expect(prisma.unit.delete).not.toHaveBeenCalled()
   })
@@ -111,6 +141,7 @@ describe('unit mutations', () => {
   ] as const)('%s', (mutation, model, extra) => {
     it('links an existing person', async () => {
       const prisma = mockPrisma()
+      prisma.person.findUnique.mockResolvedValue({ archivedAt: null })
       prisma[model].create.mockResolvedValue({ id: 'l1' })
       const input = { unitId: 'u1', personId: 'p1', ...extra }
       await run(unitMutations[mutation], {}, { input }, mockContext(prisma))
@@ -118,6 +149,21 @@ describe('unit mutations', () => {
       expect(prisma[model].create).toHaveBeenCalledWith({
         data: { unitId: 'u1', personId: 'p1', ...extra },
       })
+    })
+
+    it.each([
+      ['an unknown', null, /no person/],
+      ['an archived', { archivedAt: new Date() }, /archived/],
+    ])('refuses %s person', async (_case, found, message) => {
+      const prisma = mockPrisma()
+      prisma.person.findUnique.mockResolvedValue(found)
+      const input = { unitId: 'u1', personId: 'p1', ...extra }
+      await expectGraphQLError(
+        run(unitMutations[mutation], {}, { input }, mockContext(prisma)),
+        'BAD_USER_INPUT',
+        message,
+      )
+      expect(prisma[model].create).not.toHaveBeenCalled()
     })
 
     it('creates the person in the same transaction', async () => {
@@ -197,21 +243,31 @@ describe('unit mutations', () => {
 describe('Unit fields', () => {
   const unit = { id: 'u1' }
 
-  it('owners are oldest first, then in the order added', async () => {
+  it('owners are active people by default, oldest first, then in the order added', async () => {
     const prisma = mockPrisma()
     const owners = mockRelation(prisma.unit, 'owners', [link])
+    const orderBy = [{ ownerSince: 'asc' }, { createdAt: 'asc' }]
     await expect(run(Unit.owners, unit, {}, mockContext(prisma))).resolves.toEqual([link])
-    expect(owners).toHaveBeenCalledWith({ orderBy: [{ ownerSince: 'asc' }, { createdAt: 'asc' }] })
+    expect(owners).toHaveBeenLastCalledWith({ where: { person: { archivedAt: null } }, orderBy })
+    await run(Unit.owners, unit, { filterByStatus: 'ARCHIVED' }, mockContext(prisma))
+    expect(owners).toHaveBeenLastCalledWith({
+      where: { person: { archivedAt: { not: null } } },
+      orderBy,
+    })
   })
 
   it('residents lists everyone; tenants only type TENANT', async () => {
     const prisma = mockPrisma()
     const order = [{ residentSince: 'asc' }, { createdAt: 'asc' }]
     const residents = mockRelation(prisma.unit, 'residents', [link])
+    const active = { person: { archivedAt: null } }
     await run(Unit.residents, unit, {}, mockContext(prisma))
-    expect(residents).toHaveBeenLastCalledWith({ orderBy: order })
+    expect(residents).toHaveBeenLastCalledWith({ where: active, orderBy: order })
     await run(Unit.tenants, unit, {}, mockContext(prisma))
-    expect(residents).toHaveBeenLastCalledWith({ where: { type: 'TENANT' }, orderBy: order })
+    expect(residents).toHaveBeenLastCalledWith({
+      where: { type: 'TENANT', ...active },
+      orderBy: order,
+    })
   })
 
   it('relation lists are empty when the unit is gone', async () => {

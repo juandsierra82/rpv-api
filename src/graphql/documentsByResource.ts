@@ -25,7 +25,8 @@ export function createDocumentsByResource(prisma: PrismaClient): DocumentsByReso
     pending.delete(resourceType)
     try {
       const documents = await prisma.document.findMany({
-        where: { resourceType, resourceId: { in: [...batch.keys()] } },
+        // Deleted documents never leave the database layer; archived ones are filtered by each field.
+        where: { resourceType, resourceId: { in: [...batch.keys()] }, deletedAt: null },
         orderBy: [...documentOrder],
       })
       const byResource = Map.groupBy(documents, (document) => document.resourceId)

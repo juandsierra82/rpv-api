@@ -1,6 +1,7 @@
 import type {
   CreatePersonInput,
   MutationResolvers,
+  SavePersonUnitInput,
   QueryResolvers,
   UnitOwnerResolvers,
   UnitResidentResolvers,
@@ -10,8 +11,10 @@ import { balanceFields, balanceStatus, calculateBalanceCents } from '../../ledge
 import { badUserInput, conflict, notNull } from '../errors.ts'
 import type { GraphQLContext } from '../context.ts'
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.ts'
-import { assertNoDocuments } from './documents.ts'
-import { personFields } from './personFields.ts'
+import { assertNoDocuments, withStatus } from './documents.ts'
+import type { UnitParent } from '../models.ts'
+import { unitCountsInclude } from './buildings.ts'
+import { activePerson, personFields, personStatusWhere } from './personFields.ts'
 
 const residentOrder: Prisma.UnitResidentOrderByWithRelationInput[] = [
   { residentSince: 'asc' },
@@ -24,9 +27,62 @@ async function resolvePersonId(
   personId: string | null | undefined,
   person: CreatePersonInput | null | undefined,
 ): Promise<string> {
-  if (personId != null && person == null) return personId
+  if (personId != null && person == null) {
+    const existing = await tx.person.findUnique({
+      where: { id: personId },
+      select: { archivedAt: true },
+    })
+    if (!existing) throw badUserInput('There is no person with this id.')
+    if (existing.archivedAt) throw badUserInput('This person is archived. Unarchive them first.')
+    return personId
+  }
   if (person != null && personId == null) return (await tx.person.create({ data: person })).id
   throw badUserInput('Give exactly one of personId or person.')
+}
+
+/**
+ * Adds unit links for savePerson: OWNER makes an ownership record, OWNER_RESIDENT an ownership
+ * plus a residence (type OWNER), TENANT and OTHER a residence. Units the person is already linked
+ * to are skipped. A fixed number of queries however many units: one lookup each for the units and
+ * the existing links, then one createMany each for owners and residents.
+ */
+export async function addUnitLinks(
+  tx: Prisma.TransactionClient,
+  personId: string,
+  units: readonly SavePersonUnitInput[],
+): Promise<void> {
+  if (units.length === 0) return
+  const unitIds = units.map((unit) => unit.unitId)
+  if (new Set(unitIds).size !== unitIds.length) {
+    throw badUserInput('Each unit can be listed only once.')
+  }
+  const inUnits = { unitId: { in: unitIds } }
+  const found = await tx.unit.findMany({ where: { id: { in: unitIds } }, select: { id: true } })
+  if (found.length !== unitIds.length) throw badUserInput('One of the units does not exist.')
+  const owned = await tx.unitOwner.findMany({
+    where: { personId, ...inUnits },
+    select: { unitId: true },
+  })
+  const lived = await tx.unitResident.findMany({
+    where: { personId, ...inUnits },
+    select: { unitId: true },
+  })
+  const linked = new Set([...owned, ...lived].map((link) => link.unitId))
+  const toAdd = units.filter((unit) => !linked.has(unit.unitId))
+
+  const owners = toAdd
+    .filter((unit) => unit.relation === 'OWNER' || unit.relation === 'OWNER_RESIDENT')
+    .map((unit) => ({ personId, unitId: unit.unitId, ownerSince: unit.since ?? null }))
+  const residents = toAdd
+    .filter((unit) => unit.relation !== 'OWNER')
+    .map((unit) => ({
+      personId,
+      unitId: unit.unitId,
+      residentSince: unit.since ?? null,
+      type: unit.relation === 'OWNER_RESIDENT' ? ('OWNER' as const) : unit.relation,
+    }))
+  if (owners.length > 0) await tx.unitOwner.createMany({ data: owners })
+  if (residents.length > 0) await tx.unitResident.createMany({ data: residents })
 }
 
 export const unitQueries: QueryResolvers = {
@@ -34,12 +90,29 @@ export const unitQueries: QueryResolvers = {
     prisma.unit.findMany({
       where: floor == null ? {} : { floor },
       orderBy: { number: 'asc' },
+      include: unitCountsInclude,
     }),
-  unit: (_parent, { number }, { prisma }) => prisma.unit.findUnique({ where: { number } }),
+  unit: async (_parent, { number, buildingId }, { prisma }) => {
+    if (buildingId) {
+      return prisma.unit.findUnique({ where: { buildingId_number: { buildingId, number } } })
+    }
+    const units = await prisma.unit.findMany({ where: { number }, take: 2 })
+    if (units.length > 1) {
+      throw badUserInput(`Several buildings have a unit ${number}. Give buildingId.`)
+    }
+    return units[0] ?? null
+  },
 }
 
 export const unitMutations: MutationResolvers = {
-  createUnit: (_parent, { input }, { prisma }) => prisma.unit.create({ data: input }),
+  createUnit: async (_parent, { input }, { prisma }) => {
+    const building = await prisma.building.findUnique({
+      where: { id: input.buildingId },
+      select: { id: true },
+    })
+    if (!building) throw badUserInput('There is no building with this id.')
+    return prisma.unit.create({ data: input })
+  },
   updateUnit: (_parent, { id, input }, { prisma }) =>
     prisma.unit.update({
       where: { id },
@@ -94,28 +167,35 @@ async function readableBalanceCents(
   )
 }
 
-/** Owner and resident counts in one query; Prisma batches it across a list of units. */
-async function countsOf(unitId: string, prisma: PrismaClient) {
-  const unit = await prisma.unit.findUniqueOrThrow({
-    where: { id: unitId },
-    select: { _count: { select: { owners: true, residents: true } } },
+/**
+ * Active owner and resident counts. Lists load them with the units (`unitCountsInclude`); a unit
+ * from elsewhere gets one query, which Prisma batches across a list.
+ */
+async function countsOf(unit: UnitParent, prisma: PrismaClient) {
+  if (unit._count) return unit._count
+  const counted = await prisma.unit.findUniqueOrThrow({
+    where: { id: unit.id },
+    select: unitCountsInclude,
   })
-  return unit._count
+  return counted._count
 }
 
 export const Unit: UnitResolvers = {
-  owners: async (unit, _args, { prisma }) =>
-    (await prisma.unit
-      .findUnique({ where: { id: unit.id } })
-      .owners({ orderBy: [{ ownerSince: 'asc' }, { createdAt: 'asc' }] })) ?? [],
-  residents: async (unit, _args, { prisma }) =>
-    (await prisma.unit
-      .findUnique({ where: { id: unit.id } })
-      .residents({ orderBy: residentOrder })) ?? [],
-  tenants: async (unit, _args, { prisma }) =>
-    (await prisma.unit
-      .findUnique({ where: { id: unit.id } })
-      .residents({ where: { type: 'TENANT' }, orderBy: residentOrder })) ?? [],
+  owners: async (unit, { filterByStatus }, { prisma }) =>
+    (await prisma.unit.findUnique({ where: { id: unit.id } }).owners({
+      where: { person: personStatusWhere(filterByStatus) },
+      orderBy: [{ ownerSince: 'asc' }, { createdAt: 'asc' }],
+    })) ?? [],
+  residents: async (unit, { filterByStatus }, { prisma }) =>
+    (await prisma.unit.findUnique({ where: { id: unit.id } }).residents({
+      where: { person: personStatusWhere(filterByStatus) },
+      orderBy: residentOrder,
+    })) ?? [],
+  tenants: async (unit, { filterByStatus }, { prisma }) =>
+    (await prisma.unit.findUnique({ where: { id: unit.id } }).residents({
+      where: { type: 'TENANT', person: personStatusWhere(filterByStatus) },
+      orderBy: residentOrder,
+    })) ?? [],
   transactions: async (unit, { year, personId }, { prisma, access }) => {
     if (!(await access.canReadUnit(unit.id))) return []
     return (
@@ -125,20 +205,24 @@ export const Unit: UnitResolvers = {
       })) ?? []
     )
   },
-  documents: async (unit, _args, { documentsByResource, access }) =>
-    (await access.canReadUnit(unit.id)) ? documentsByResource('UNIT', unit.id) : [],
+  documents: async (unit, { filterByStatus }, { documentsByResource, access }) =>
+    (await access.canReadUnit(unit.id))
+      ? withStatus(await documentsByResource('UNIT', unit.id), filterByStatus)
+      : [],
   balanceCents: (unit, _args, context) => readableBalanceCents(unit.id, context),
   balanceStatus: async (unit, _args, context) => {
     const cents = await readableBalanceCents(unit.id, context)
     return cents === null ? null : balanceStatus(cents)
   },
-  ownerCount: async (unit, _args, { prisma }) => (await countsOf(unit.id, prisma)).owners,
-  residentCount: async (unit, _args, { prisma }) => (await countsOf(unit.id, prisma)).residents,
+  building: (unit, _args, { prisma }) =>
+    prisma.building.findUniqueOrThrow({ where: { id: unit.buildingId } }),
+  ownerCount: async (unit, _args, { prisma }) => (await countsOf(unit, prisma)).owners,
+  residentCount: async (unit, _args, { prisma }) => (await countsOf(unit, prisma)).residents,
   tenantCount: async (unit, _args, { prisma }) =>
     (
       (await prisma.unit
         .findUnique({ where: { id: unit.id } })
-        .residents({ where: { type: 'TENANT' }, select: { id: true } })) ?? []
+        .residents({ where: { type: 'TENANT', ...activePerson }, select: { id: true } })) ?? []
     ).length,
 }
 

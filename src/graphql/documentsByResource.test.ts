@@ -22,7 +22,7 @@ describe('createDocumentsByResource', () => {
 
     expect(prisma.document.findMany).toHaveBeenCalledOnce()
     expect(prisma.document.findMany).toHaveBeenCalledWith({
-      where: { resourceType: 'UNIT', resourceId: { in: ['u1', 'u2', 'u3'] } },
+      where: { resourceType: 'UNIT', resourceId: { in: ['u1', 'u2', 'u3'] }, deletedAt: null },
       orderBy: [{ namespacePrefix: 'asc' }, { sortOrder: 'asc' }, { title: 'asc' }],
     })
     expect(u1).toEqual([

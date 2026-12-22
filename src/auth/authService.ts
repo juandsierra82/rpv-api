@@ -45,8 +45,12 @@ export async function findAuthUser(
   prisma: PrismaClient,
   where: { id: string } | { email: string },
 ): Promise<AuthUser | null> {
-  const user = await prisma.user.findUnique({ where })
-  if (!user) return null
+  const user = await prisma.user.findUnique({
+    where,
+    include: { person: { select: { archivedAt: true } } },
+  })
+  // An archived person's account can't sign in (same answer as not invited).
+  if (!user || user.person?.archivedAt) return null
   return {
     id: user.id,
     name: user.name ?? user.email,

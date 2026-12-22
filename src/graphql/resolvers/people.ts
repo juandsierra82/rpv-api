@@ -8,12 +8,18 @@ import type {
 } from '../generated/resolvers-types.ts'
 import { badUserInput, notNull } from '../errors.ts'
 import { fileUrl } from '../fileUrl.ts'
-import { assertNoDocuments } from './documents.ts'
-import { ownedUnitNumbers, residenceUnitNumbers } from './personFields.ts'
-import { personRoleFields } from './roles.ts'
+import { assertNoDocuments, withStatus } from './documents.ts'
+import { ownedUnitNumbers, personStatusWhere, residenceUnitNumbers } from './personFields.ts'
+import { addUnitLinks } from './units.ts'
+import { personCommitteeFields } from './committees.ts'
+import { accessFields } from './invites.ts'
 
 export const personQueries: QueryResolvers = {
-  people: (_parent, _args, { prisma }) => prisma.person.findMany({ orderBy: { name: 'asc' } }),
+  people: (_parent, { filterByStatus }, { prisma }) =>
+    prisma.person.findMany({
+      where: personStatusWhere(filterByStatus),
+      orderBy: { name: 'asc' },
+    }),
   person: (_parent, { id }, { prisma }) => prisma.person.findUnique({ where: { id } }),
 }
 
@@ -85,6 +91,61 @@ export const personMutations: MutationResolvers = {
     if (previousPhoto !== person.photoUrl) removeOldPhoto(previousPhoto, fileStorage)
     return person
   },
+  savePerson: async (_parent, { input }, { prisma, fileStorage }) => {
+    const { id, units, ...info } = input
+    if (info.photoUrl !== undefined) await checkPhotoUrl(info.photoUrl, id ?? null, fileStorage)
+
+    const { person, previousPhoto } = await prisma.$transaction(async (tx) => {
+      let saved
+      let previous: string | null = null
+      if (id == null) {
+        const name = info.name?.trim()
+        if (!name) throw badUserInput('name is required when creating a person.')
+        saved = await tx.person.create({
+          data: { name, email: info.email, phone: info.phone, photoUrl: info.photoUrl },
+        })
+      } else {
+        const existing = await tx.person.findUnique({
+          where: { id },
+          select: { photoUrl: true, archivedAt: true },
+        })
+        if (!existing) throw badUserInput('There is no person with this id.')
+        if (existing.archivedAt && units?.length) {
+          throw badUserInput('This person is archived. Unarchive them before adding units.')
+        }
+        previous = existing.photoUrl
+        saved = await tx.person.update({
+          where: { id },
+          data: {
+            name: notNull(info.name, 'name'),
+            email: info.email,
+            phone: info.phone,
+            photoUrl: info.photoUrl,
+          },
+        })
+      }
+      await addUnitLinks(tx, saved.id, units ?? [])
+      return { person: saved, previousPhoto: previous }
+    })
+
+    // The old photo file goes only after the save is committed.
+    if (previousPhoto !== person.photoUrl) removeOldPhoto(previousPhoto, fileStorage)
+    return person
+  },
+  archivePerson: async (_parent, { id, archivedAt }, { prisma }) => {
+    if (archivedAt && archivedAt.getTime() > Date.now()) {
+      throw badUserInput('archivedAt cannot be in the future.')
+    }
+    const person = await prisma.person.findUnique({ where: { id } })
+    if (!person) throw badUserInput('There is no person with this id.')
+    if (person.archivedAt) return person
+    return prisma.person.update({ where: { id }, data: { archivedAt: archivedAt ?? new Date() } })
+  },
+  unarchivePerson: async (_parent, { id }, { prisma }) => {
+    const person = await prisma.person.findUnique({ where: { id }, select: { id: true } })
+    if (!person) throw badUserInput('There is no person with this id.')
+    return prisma.person.update({ where: { id }, data: { archivedAt: null } })
+  },
   createPersonPhotoUpload: async (_parent, { personId, contentType }, { prisma, fileStorage }) => {
     const extension = PHOTO_TYPES[contentType]
     if (!extension) {
@@ -118,7 +179,8 @@ export const personMutations: MutationResolvers = {
 
 // Relation fields use findUnique(...).relation() so Prisma batches the lookups for lists (no N+1).
 export const Person: PersonResolvers = {
-  ...personRoleFields,
+  ...personCommitteeFields,
+  ...accessFields,
   photoUrl: (person, _args, { apiUrl }) => fileUrl(person.photoUrl, apiUrl),
   isOwner: async (person, _args, { prisma }) =>
     (await ownedUnitNumbers(person.id, prisma)).length > 0,
@@ -142,6 +204,8 @@ export const Person: PersonResolvers = {
     (await prisma.person
       .findUnique({ where: { id: person.id } })
       .residences({ orderBy: { residentSince: 'asc' } })) ?? [],
-  documents: (person, _args, { documentsByResource, access }) =>
-    access.canReadPerson(person.id) ? documentsByResource('PERSON', person.id) : [],
+  documents: async (person, { filterByStatus }, { documentsByResource, access }) =>
+    access.canReadPerson(person.id)
+      ? withStatus(await documentsByResource('PERSON', person.id), filterByStatus)
+      : [],
 }

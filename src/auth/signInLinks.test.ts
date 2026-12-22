@@ -50,15 +50,21 @@ describe('sign-in link service', () => {
         createdById: 'admin',
         recipientEmail: 'guest@example.com',
         note: 'audit',
+        maxUses: 1,
         expiresAt: new Date('2027-01-01T12:30:00Z'),
       },
     })
     expect(SIGN_IN_LINK_MINUTES).toBe(30)
+
+    await service.create({ createdById: 'admin', maxUses: 5 })
+    expect(prisma.signInLink.create).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({ maxUses: 5, recipientEmail: null, note: null }) as unknown,
+    })
   })
 
-  it('redeem works once and returns a session that ends with the link', async () => {
+  it('redeem uses up one use in a single update and returns a session that ends with the link', async () => {
     const { prisma, service } = setup()
-    const link = { id: 'l1', usedAt: null, revokedAt: null, expiresAt: inMinutes(20) }
+    const link = { id: 'l1', useCount: 1, maxUses: 3, revokedAt: null, expiresAt: inMinutes(20) }
     prisma.signInLink.findUnique.mockResolvedValue(link)
     prisma.signInLink.updateMany.mockResolvedValue({ count: 1 })
     const session = await service.redeem('the-token')
@@ -66,8 +72,13 @@ describe('sign-in link service', () => {
       where: { tokenHash: sha256('the-token') },
     })
     expect(prisma.signInLink.updateMany).toHaveBeenCalledWith({
-      where: { id: 'l1', usedAt: null },
-      data: { usedAt: expect.any(Date) as unknown },
+      where: {
+        id: 'l1',
+        useCount: { lt: 3 },
+        revokedAt: null,
+        expiresAt: { gt: expect.any(Date) as unknown },
+      },
+      data: { useCount: { increment: 1 }, usedAt: expect.any(Date) as unknown },
     })
     expect(session?.expiresAt).toBe(link.expiresAt)
 
@@ -77,9 +88,12 @@ describe('sign-in link service', () => {
 
   it.each([
     ['unknown', null],
-    ['used', { id: 'l1', usedAt: new Date(), revokedAt: null, expiresAt: inMinutes(20) }],
-    ['revoked', { id: 'l1', usedAt: null, revokedAt: new Date(), expiresAt: inMinutes(20) }],
-    ['expired', { id: 'l1', usedAt: null, revokedAt: null, expiresAt: inMinutes(-1) }],
+    ['used up', { id: 'l1', useCount: 2, maxUses: 2, revokedAt: null, expiresAt: inMinutes(20) }],
+    [
+      'revoked',
+      { id: 'l1', useCount: 0, maxUses: 1, revokedAt: new Date(), expiresAt: inMinutes(20) },
+    ],
+    ['expired', { id: 'l1', useCount: 0, maxUses: 1, revokedAt: null, expiresAt: inMinutes(-1) }],
   ])('redeem refuses a %s link', async (_case, link) => {
     const { prisma, service } = setup()
     prisma.signInLink.findUnique.mockResolvedValue(link)
@@ -91,7 +105,8 @@ describe('sign-in link service', () => {
     const { prisma, service } = setup()
     const link = {
       id: 'l1',
-      usedAt: null,
+      useCount: 0,
+      maxUses: 1,
       revokedAt: null,
       expiresAt: inMinutes(20),
       recipientEmail: 'guest@example.com',

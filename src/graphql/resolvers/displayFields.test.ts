@@ -10,7 +10,7 @@ import { Unit } from './units.ts'
 describe('Unit counts', () => {
   const unit = { id: 'u1' }
 
-  it('ownerCount and residentCount come from one count query', async () => {
+  it('ownerCount and residentCount count active people in one query', async () => {
     const prisma = mockPrisma()
     prisma.unit.findUniqueOrThrow.mockResolvedValue({ _count: { owners: 2, residents: 3 } })
     const context = mockContext(prisma)
@@ -18,15 +18,33 @@ describe('Unit counts', () => {
     await expect(run(Unit.residentCount, unit, {}, context)).resolves.toBe(3)
     expect(prisma.unit.findUniqueOrThrow).toHaveBeenCalledWith({
       where: { id: 'u1' },
-      select: { _count: { select: { owners: true, residents: true } } },
+      select: {
+        _count: {
+          select: {
+            owners: { where: { person: { archivedAt: null } } },
+            residents: { where: { person: { archivedAt: null } } },
+          },
+        },
+      },
     })
   })
 
-  it('tenantCount counts residents whose type is TENANT', async () => {
+  it('uses counts loaded with the unit, without a query', async () => {
+    const prisma = mockPrisma()
+    const loaded = { ...unit, _count: { owners: 1, residents: 4 } }
+    await expect(run(Unit.ownerCount, loaded, {}, mockContext(prisma))).resolves.toBe(1)
+    await expect(run(Unit.residentCount, loaded, {}, mockContext(prisma))).resolves.toBe(4)
+    expect(prisma.unit.findUniqueOrThrow).not.toHaveBeenCalled()
+  })
+
+  it('tenantCount counts active residents whose type is TENANT', async () => {
     const prisma = mockPrisma()
     const residents = mockRelation(prisma.unit, 'residents', [{ id: 'r1' }, { id: 'r2' }])
     await expect(run(Unit.tenantCount, unit, {}, mockContext(prisma))).resolves.toBe(2)
-    expect(residents).toHaveBeenCalledWith({ where: { type: 'TENANT' }, select: { id: true } })
+    expect(residents).toHaveBeenCalledWith({
+      where: { type: 'TENANT', person: { archivedAt: null } },
+      select: { id: true },
+    })
   })
 
   it('tenantCount is 0 when the unit is gone', async () => {

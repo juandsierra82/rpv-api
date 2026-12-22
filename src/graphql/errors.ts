@@ -10,6 +10,16 @@ export function forbidden(message = 'You do not have permission to do this.'): G
   return new GraphQLError(message, { extensions: { code: 'FORBIDDEN', http: { status: 403 } } })
 }
 
+/** A limit was reached (ours or an outside service's); clients show the message. */
+export function rateLimited(message: string): GraphQLError {
+  return new GraphQLError(message, { extensions: { code: 'RATE_LIMITED' } })
+}
+
+/** The same answer Prisma gives for a missing record (P2025), for records the API hides. */
+export function notFound(): GraphQLError {
+  return new GraphQLError('Record not found.', { extensions: { code: 'NOT_FOUND' } })
+}
+
 export function conflict(message: string): GraphQLError {
   return new GraphQLError(message, { extensions: { code: 'CONFLICT' } })
 }

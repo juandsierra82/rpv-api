@@ -13,7 +13,7 @@ The API had mock auth only: any email logged in as one built-in admin. Before re
 ## Decisions (user, 2026-12-20)
 - **Cognito:** in `us-east-1`. Google sign-in plus email + password. The AWS CLI signs in through IAM Identity Center with profile `rpv`.
 - **One user for now:** Juan D Sierra (`juandsierra82@gmail.com`), the only admin, linked to his person record in unit 304. The `users` table is the allow list: a Cognito sign-in with any other email is rejected.
-- **No invite flow yet:** no `inviteUser`, so the API doesn't need the AWS SDK or AWS credentials. Adding users means adding a `users` row (and a Cognito user for email + password).
+- **Invites (2026-12-21):** admins invite people from Admin → People (`invitePerson`). The API creates the `users` row and has Cognito email a temporary password. See [`invites.md`](invites.md). Earlier, users were added by hand.
 - **Sign-in links instead of invites:** an admin creates a link. Whoever opens it is signed in for 30 minutes as a **guest**: not an admin, can view the whole site (including files), can't change anything. Proper roles come later.
 - **Writes:** admin accounts only, for every mutation.
 - **Reads:** admins and sign-in link guests see everything.
@@ -92,7 +92,7 @@ The API had mock auth only: any email logged in as one built-in admin. Before re
 - **Not checked:** a Google account that isn't in `users`. We had no second account to try. The code rejects it (no matching email).
 
 ## Later
-- **Users:** invite users from the site (`inviteUser`, which needs the AWS SDK and AWS credentials on the server, or Cognito's own invite email). Until then, add users by hand: see `AWS-Cognito-Management.md` section 6.
+- **Users:** done: invites from the site ([`invites.md`](invites.md)). Adding users by hand (`AWS-Cognito-Management.md` section 6) still works.
 - **Roles:** role-based permissions (e.g. the treasurer edits the ledger, board members see more).
 - **Email:** send sign-in links by email (Amazon SES).
 - **Production:** add production URLs to the app client, and set `AUTH_PROVIDER=cognito` there.

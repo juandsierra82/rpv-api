@@ -1,12 +1,102 @@
-import type { DocumentResourceType, Prisma, PrismaClient } from '../../generated/prisma/client.ts'
+import { randomUUID } from 'node:crypto'
+import type {
+  Document as DocumentModel,
+  DocumentResourceType,
+  Prisma,
+  PrismaClient,
+} from '../../generated/prisma/client.ts'
+import type { Access } from '../access.ts'
 import { documentOrder } from '../documentsByResource.ts'
-import { badUserInput, conflict, forbidden, notNull } from '../errors.ts'
+import { badUserInput, conflict, forbidden, notFound, notNull } from '../errors.ts'
+import type { FileStorage } from '../../fileStore.ts'
 import type {
   DocumentResolvers,
+  DocumentStatus,
   MutationResolvers,
   QueryResolvers,
 } from '../generated/resolvers-types.ts'
 import { fileUrl } from '../fileUrl.ts'
+
+/**
+ * Deleted documents (`deletedAt` set) are kept with their files, but the API treats them as gone:
+ * every query leaves them out and every mutation answers NOT_FOUND, like a record that never existed.
+ * Clients can't tell the difference. Archived documents are only hidden from lists by default.
+ */
+export const notDeleted = { deletedAt: null } as const
+
+export function documentStatusWhere(
+  status: DocumentStatus | null | undefined,
+): Prisma.DocumentWhereInput {
+  switch (status ?? 'ACTIVE') {
+    case 'ACTIVE':
+      return { archivedAt: null }
+    case 'ARCHIVED':
+      return { archivedAt: { not: null } }
+    case 'ALL':
+      return {}
+  }
+}
+
+/** The same status filter for documents already loaded (the per-request batch loader). */
+export function withStatus<T extends Pick<DocumentModel, 'archivedAt' | 'type'>>(
+  documents: T[],
+  status: DocumentStatus | null | undefined,
+  type?: DocumentModel['type'] | null,
+): T[] {
+  const wanted = status ?? 'ACTIVE'
+  return documents.filter(
+    (document) =>
+      (wanted === 'ALL' || (wanted === 'ARCHIVED') === Boolean(document.archivedAt)) &&
+      (!type || document.type === type),
+  )
+}
+
+/** A document that hasn't been deleted, or NOT_FOUND. */
+async function liveDocument(prisma: PrismaClient, id: string): Promise<DocumentModel> {
+  const document = await prisma.document.findFirst({ where: { id, ...notDeleted } })
+  if (!document) throw notFound()
+  return document
+}
+
+const FILES = '/files/'
+/** Uploaded document files: /files/documents/<uuid>/<file name>. */
+const DOCUMENT_FILE =
+  /^\/files\/documents\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[A-Za-z0-9._-]+$/
+export const DOCUMENT_MAX_BYTES = 25 * 1024 * 1024
+const DOCUMENT_UPLOAD_SECONDS = 15 * 60
+const CONTENT_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/
+
+/** A URL-safe file name that keeps the original's look: "2027-01 Minutes (final).pdf" → "2027-01-Minutes-final.pdf". */
+export function safeFileName(name: string): string {
+  const base = name.split(/[\\/]/).pop() ?? ''
+  const cleaned = base
+    .normalize('NFKD')
+    // Accents become their own characters after NFKD; drop them so "é" stays "e".
+    .replace(/\p{M}+/gu, '')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[-.]+|-+$/g, '')
+    .replace(/-+\./g, '.')
+    .slice(-100)
+    .replace(/^[-.]+/, '')
+  return cleaned || 'file'
+}
+
+/**
+ * A stored file (`/files/...`) must be an upload from createDocumentUpload that has finished.
+ * Outside links are not checked. Files already stored (e.g. the seeded bylaws) stay valid as long as
+ * the url doesn't change.
+ */
+async function checkStoredFile(url: string, fileStorage: FileStorage | null): Promise<void> {
+  if (!url.startsWith(FILES)) return
+  if (!DOCUMENT_FILE.test(url)) {
+    throw badUserInput('A stored file must be the filePath from createDocumentUpload.')
+  }
+  if (!fileStorage) throw badUserInput('Document uploads need the files in S3 (FILES_STORAGE=s3).')
+  if (!(await fileStorage.exists(url.slice(FILES.length)))) {
+    throw badUserInput('The file has not been uploaded yet. Upload it first, then save.')
+  }
+}
 
 const SLUG_PATH = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/
 
@@ -28,13 +118,17 @@ function folderName(path: string): string {
 }
 
 /** Generic documents, optionally limited to a path and the paths below it. */
-function genericDocuments(path: string | null | undefined): Prisma.DocumentWhereInput {
-  if (path == null) return { resourceType: null }
+function genericDocuments(
+  path: string | null | undefined,
+  status: DocumentStatus | null | undefined,
+): Prisma.DocumentWhereInput {
+  const where = { resourceType: null, ...notDeleted, ...documentStatusWhere(status) }
+  if (path == null) return where
   checkPath(path)
   // '0' is the character right after '/', so this range is every path starting with `${path}/`
   // and can use the plain btree index (LIKE 'path/%' can't with this collation).
   return {
-    resourceType: null,
+    ...where,
     OR: [{ namespacePrefix: path }, { namespacePrefix: { gte: `${path}/`, lt: `${path}0` } }],
   }
 }
@@ -49,10 +143,12 @@ async function checkResource(
   }
   if (resourceType === null || resourceId === null) return
   const where = { where: { id: resourceId }, select: { id: true } }
-  const exists =
-    resourceType === 'UNIT'
-      ? await prisma.unit.findUnique(where)
-      : await prisma.person.findUnique(where)
+  const exists = await {
+    UNIT: () => prisma.unit.findUnique(where),
+    PERSON: () => prisma.person.findUnique(where),
+    BUILDING: () => prisma.building.findUnique(where),
+    COMMITTEE: () => prisma.committee.findUnique(where),
+  }[resourceType]()
   if (!exists) throw badUserInput(`No ${resourceType.toLowerCase()} with id ${resourceId}.`)
 }
 
@@ -61,33 +157,62 @@ export async function assertNoDocuments(
   resourceType: DocumentResourceType,
   resourceId: string,
 ): Promise<void> {
-  if ((await prisma.document.count({ where: { resourceType, resourceId } })) > 0) {
+  if ((await prisma.document.count({ where: { resourceType, resourceId, ...notDeleted } })) > 0) {
     throw conflict(
       `This ${resourceType.toLowerCase()} has documents. Delete them or move them first.`,
     )
   }
 }
 
+/**
+ * Who may read a resource's documents: unit documents need your own unit, person documents
+ * yourself (admins and sign-in link guests read everything). Building and committee documents are
+ * for any signed-in user, which the auth plugin already requires.
+ */
+async function canReadResource(
+  access: Access,
+  resourceType: DocumentResourceType,
+  resourceId: string,
+): Promise<boolean> {
+  if (resourceType === 'UNIT') return access.canReadUnit(resourceId)
+  if (resourceType === 'PERSON') return access.canReadPerson(resourceId)
+  return true
+}
+
 export const documentQueries: QueryResolvers = {
-  documents: (_parent, { namespacePrefix }, { prisma }) =>
+  resourceDocuments: async (
+    _parent,
+    { resourceType, resourceId, type, filterByStatus },
+    { prisma, access },
+  ) => {
+    if (!(await canReadResource(access, resourceType, resourceId))) return []
+    return prisma.document.findMany({
+      where: {
+        resourceType,
+        resourceId,
+        type: type ?? undefined,
+        ...notDeleted,
+        ...documentStatusWhere(filterByStatus),
+      },
+      orderBy: [...documentOrder],
+    })
+  },
+  documents: (_parent, { namespacePrefix, filterByStatus }, { prisma }) =>
     prisma.document.findMany({
-      where: genericDocuments(namespacePrefix),
+      where: genericDocuments(namespacePrefix, filterByStatus),
       orderBy: [...documentOrder],
     }),
   document: async (_parent, { id }, { prisma, access }) => {
-    const document = await prisma.document.findUnique({ where: { id } })
-    if (document?.resourceId) {
-      const allowed =
-        document.resourceType === 'UNIT'
-          ? await access.canReadUnit(document.resourceId)
-          : access.canReadPerson(document.resourceId)
+    const document = await prisma.document.findFirst({ where: { id, ...notDeleted } })
+    if (document?.resourceType && document.resourceId) {
+      const allowed = await canReadResource(access, document.resourceType, document.resourceId)
       if (!allowed) throw forbidden('You can only see documents of your own unit or yourself.')
     }
     return document
   },
-  documentFolders: async (_parent, { namespacePrefix }, { prisma }) => {
+  documentFolders: async (_parent, { namespacePrefix, filterByStatus }, { prisma }) => {
     const documents = await prisma.document.findMany({
-      where: genericDocuments(namespacePrefix),
+      where: genericDocuments(namespacePrefix, filterByStatus),
       orderBy: [...documentOrder],
     })
     const folders = Map.groupBy(documents, (document) => document.namespacePrefix)
@@ -100,12 +225,43 @@ export const documentQueries: QueryResolvers = {
 }
 
 export const documentMutations: MutationResolvers = {
-  createDocument: async (_parent, { input: { sections, ...input } }, { prisma }) => {
+  createDocumentUpload: async (_parent, { input }, { fileStorage }) => {
+    // Browsers report an empty type for files they don't recognize.
+    const reported = input.contentType?.trim().toLowerCase() ?? ''
+    const contentType = reported.length > 0 ? reported : 'application/octet-stream'
+    if (!CONTENT_TYPE.test(contentType)) {
+      throw badUserInput('contentType must look like "type/subtype", e.g. application/pdf.')
+    }
+    if (!Number.isInteger(input.sizeBytes) || input.sizeBytes < 1) {
+      throw badUserInput('sizeBytes must be at least 1.')
+    }
+    if (input.sizeBytes > DOCUMENT_MAX_BYTES) {
+      throw badUserInput('Files can be at most 25 MB.')
+    }
+    if (!fileStorage)
+      throw badUserInput('Document uploads need the files in S3 (FILES_STORAGE=s3).')
+    const filePath = `${FILES}documents/${randomUUID()}/${safeFileName(input.fileName)}`
+    const upload = await fileStorage.createUpload({
+      path: filePath.slice(FILES.length),
+      contentType,
+      maxBytes: input.sizeBytes,
+      expiresInSeconds: DOCUMENT_UPLOAD_SECONDS,
+    })
+    return {
+      url: upload.url,
+      fields: Object.entries(upload.fields).map(([name, value]) => ({ name, value })),
+      filePath,
+      expiresAt: upload.expiresAt,
+    }
+  },
+  createDocument: async (_parent, { input: { sections, ...input } }, { prisma, fileStorage }) => {
     checkPath(input.namespacePrefix)
     await checkResource(prisma, input.resourceType ?? null, input.resourceId ?? null)
+    await checkStoredFile(input.url, fileStorage)
     return prisma.document.create({
       data: {
         ...input,
+        type: input.type ?? undefined,
         sortOrder: input.sortOrder ?? undefined,
         sections: sections
           ? {
@@ -118,13 +274,13 @@ export const documentMutations: MutationResolvers = {
       },
     })
   },
-  updateDocument: async (_parent, { id, input }, { prisma }) => {
+  updateDocument: async (_parent, { id, input }, { prisma, fileStorage }) => {
     if (input.namespacePrefix != null) checkPath(input.namespacePrefix)
+    const current = await liveDocument(prisma, id)
+    // A replaced file stays in storage: files are never deleted.
+    if (input.url != null && input.url !== current.url)
+      await checkStoredFile(input.url, fileStorage)
     if (input.resourceType !== undefined || input.resourceId !== undefined) {
-      const current = await prisma.document.findUniqueOrThrow({
-        where: { id },
-        select: { resourceType: true, resourceId: true },
-      })
       await checkResource(
         prisma,
         input.resourceType === undefined ? current.resourceType : input.resourceType,
@@ -136,6 +292,7 @@ export const documentMutations: MutationResolvers = {
       data: {
         namespacePrefix: notNull(input.namespacePrefix, 'namespacePrefix'),
         kind: notNull(input.kind, 'kind'),
+        type: notNull(input.type, 'type'),
         title: notNull(input.title, 'title'),
         description: input.description,
         url: notNull(input.url, 'url'),
@@ -145,14 +302,33 @@ export const documentMutations: MutationResolvers = {
       },
     })
   },
-  deleteDocument: (_parent, { id }, { prisma }) => prisma.document.delete({ where: { id } }),
+  // Marks it deleted; the row, its sections and its file are kept (see notDeleted).
+  deleteDocument: async (_parent, { id }, { prisma }) => {
+    await liveDocument(prisma, id)
+    return prisma.document.update({ where: { id }, data: { deletedAt: new Date() } })
+  },
+  archiveDocument: async (_parent, { id, archivedAt }, { prisma }) => {
+    if (archivedAt && archivedAt.getTime() > Date.now()) {
+      throw badUserInput('archivedAt cannot be in the future.')
+    }
+    const document = await liveDocument(prisma, id)
+    if (document.archivedAt) return document
+    return prisma.document.update({ where: { id }, data: { archivedAt: archivedAt ?? new Date() } })
+  },
+  unarchiveDocument: async (_parent, { id }, { prisma }) => {
+    await liveDocument(prisma, id)
+    return prisma.document.update({ where: { id }, data: { archivedAt: null } })
+  },
 
-  addDocumentSection: (_parent, { input }, { prisma }) =>
-    prisma.documentSection.create({
+  addDocumentSection: async (_parent, { input }, { prisma }) => {
+    await liveDocument(prisma, input.documentId)
+    return prisma.documentSection.create({
       data: { ...input, sortOrder: input.sortOrder ?? undefined },
-    }),
-  updateDocumentSection: (_parent, { id, input }, { prisma }) =>
-    prisma.documentSection.update({
+    })
+  },
+  updateDocumentSection: async (_parent, { id, input }, { prisma }) => {
+    await liveSection(prisma, id)
+    return prisma.documentSection.update({
       where: { id },
       data: {
         label: notNull(input.label, 'label'),
@@ -160,9 +336,21 @@ export const documentMutations: MutationResolvers = {
         url: notNull(input.url, 'url'),
         sortOrder: notNull(input.sortOrder, 'sortOrder'),
       },
-    }),
-  removeDocumentSection: (_parent, { id }, { prisma }) =>
-    prisma.documentSection.delete({ where: { id } }),
+    })
+  },
+  removeDocumentSection: async (_parent, { id }, { prisma }) => {
+    await liveSection(prisma, id)
+    return prisma.documentSection.delete({ where: { id } })
+  },
+}
+
+/** A section of a document that hasn't been deleted, or NOT_FOUND. */
+async function liveSection(prisma: PrismaClient, id: string): Promise<void> {
+  const section = await prisma.documentSection.findFirst({
+    where: { id, document: notDeleted },
+    select: { id: true },
+  })
+  if (!section) throw notFound()
 }
 
 const storedFile = (url: string) => url.startsWith('/files/')
@@ -182,5 +370,13 @@ export const Document: DocumentResolvers = {
   person: (document, _args, { prisma }) =>
     document.resourceType === 'PERSON' && document.resourceId
       ? prisma.person.findUnique({ where: { id: document.resourceId } })
+      : null,
+  building: (document, _args, { prisma }) =>
+    document.resourceType === 'BUILDING' && document.resourceId
+      ? prisma.building.findUnique({ where: { id: document.resourceId } })
+      : null,
+  committee: (document, _args, { prisma }) =>
+    document.resourceType === 'COMMITTEE' && document.resourceId
+      ? prisma.committee.findUnique({ where: { id: document.resourceId } })
       : null,
 }

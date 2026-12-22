@@ -11,6 +11,7 @@ const methods = [
   'findUnique',
   'findUniqueOrThrow',
   'create',
+  'createMany',
   'update',
   'delete',
   'count',
@@ -37,8 +38,11 @@ export function mockPrisma() {
     signInLink: { ...mockModel(), updateMany: vi.fn() },
     userIdentity: { ...mockModel(), upsert: vi.fn() },
     role: mockModel(),
-    personRole: mockModel(),
+    building: mockModel(),
+    committee: mockModel(),
+    committeeMember: mockModel(),
     $transaction: vi.fn(),
+    $queryRaw: vi.fn(),
   }
   prisma.$transaction.mockImplementation((callback: (tx: typeof prisma) => unknown) =>
     callback(prisma),
@@ -94,6 +98,7 @@ export function mockContext(
     apiUrl: 'http://api.test',
     documentsByResource: vi.fn(),
     fileStorage: null,
+    cognitoAdmin: null,
     ...overrides,
   }
 }

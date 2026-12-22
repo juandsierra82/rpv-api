@@ -31,7 +31,10 @@ describe('mock auth service', () => {
     const { prisma, service } = setup()
     prisma.user.findUnique.mockResolvedValueOnce(row).mockResolvedValueOnce(null)
     const result = await service.login?.('Jane@Example.com')
-    expect(prisma.user.findUnique).toHaveBeenCalledWith({ where: { email: 'jane@example.com' } })
+    expect(prisma.user.findUnique).toHaveBeenCalledWith({
+      where: { email: 'jane@example.com' },
+      include: { person: { select: { archivedAt: true } } },
+    })
     expect(result?.user).toEqual({ ...row })
     await expect(service.login?.('stranger@example.com')).resolves.toBeNull()
   })
@@ -41,10 +44,19 @@ describe('mock auth service', () => {
     prisma.user.findUnique.mockResolvedValue(row)
     const result = await service.login?.('jane@example.com')
     await expect(service.authenticate(request(result?.token))).resolves.toEqual(row)
-    expect(prisma.user.findUnique).toHaveBeenLastCalledWith({ where: { id: 'u1' } })
+    expect(prisma.user.findUnique).toHaveBeenLastCalledWith({
+      where: { id: 'u1' },
+      include: { person: { select: { archivedAt: true } } },
+    })
 
     prisma.user.findUnique.mockResolvedValue(null)
     await expect(service.authenticate(request(result?.token))).resolves.toBeNull()
+  })
+
+  it("an archived person's account can't sign in", async () => {
+    const { prisma, service } = setup()
+    prisma.user.findUnique.mockResolvedValue({ ...row, person: { archivedAt: new Date() } })
+    await expect(service.login?.('jane@example.com')).resolves.toBeNull()
   })
 
   it('uses the email as the name when the user has none', async () => {

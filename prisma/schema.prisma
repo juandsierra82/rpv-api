@@ -17,44 +17,72 @@ datasource db {
 /// An account that can sign in. Authentication will come from an external OAuth provider;
 /// for now this only records who the account belongs to.
 model User {
-  id          String         @id @default(uuid()) @db.Uuid
-  email       String         @unique
-  name        String?
+  id           String         @id @default(uuid()) @db.Uuid
+  email        String         @unique
+  name         String?
   /// Administrators manage site content. Not enforced yet.
-  isAdmin     Boolean        @default(false) @map("is_admin")
+  isAdmin      Boolean        @default(false) @map("is_admin")
   /// The resident or owner this account belongs to, if any.
-  personId    String?        @unique @map("person_id") @db.Uuid
-  person      Person?        @relation(fields: [personId], references: [id], onDelete: SetNull)
-  signInLinks SignInLink[]
-  identities  UserIdentity[]
-  createdAt   DateTime       @default(now()) @map("created_at")
-  updatedAt   DateTime       @updatedAt @map("updated_at")
+  personId     String?        @unique @map("person_id") @db.Uuid
+  person       Person?        @relation(fields: [personId], references: [id], onDelete: SetNull)
+  /// When the last invitation email was sent (invitePerson / resendInvite). Null for accounts added
+  /// by hand. With no sign-in yet, the invite expires 7 days after this.
+  inviteSentAt DateTime?      @map("invite_sent_at")
+  signInLinks  SignInLink[]
+  identities   UserIdentity[]
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
 
   @@map("users")
 }
 
 /// A human being: owner, resident or both. Contact info is optional.
 model Person {
-  id           String            @id @default(uuid()) @db.Uuid
-  name         String
-  email        String?
-  phone        String?
-  photoUrl     String?           @map("photo_url")
-  user         User?
-  ownerships   UnitOwner[]
-  residences   UnitResident[]
-  transactions UnitTransaction[]
-  roles        PersonRole[]
-  createdAt    DateTime          @default(now()) @map("created_at")
-  updatedAt    DateTime          @updatedAt @map("updated_at")
+  id                   String            @id @default(uuid()) @db.Uuid
+  name                 String
+  email                String?
+  phone                String?
+  photoUrl             String?           @map("photo_url")
+  /// When the person was archived (moved away, sold, left). Null while active. Archived people and
+  /// their unit links and roles stay in the database but are hidden unless asked for.
+  archivedAt           DateTime?         @map("archived_at")
+  user                 User?
+  ownerships           UnitOwner[]
+  residences           UnitResident[]
+  transactions         UnitTransaction[]
+  committeeMemberships CommitteeMember[]
+  createdAt            DateTime          @default(now()) @map("created_at")
+  updatedAt            DateTime          @updatedAt @map("updated_at")
 
+  @@index([archivedAt])
   @@map("people")
+}
+
+/// A condominium building. Its units and committees belong to it.
+model Building {
+  id         String      @id @default(uuid()) @db.Uuid
+  name       String
+  street     String
+  city       String
+  state      String
+  zip        String
+  phone      String?
+  units      Unit[]
+  committees Committee[]
+  createdAt  DateTime    @default(now()) @map("created_at")
+  updatedAt  DateTime    @updatedAt @map("updated_at")
+
+  @@index([name])
+  @@map("buildings")
 }
 
 model Unit {
   id           String            @id @default(uuid()) @db.Uuid
-  /// Unit number as shown on the door, e.g. "101".
-  number       String            @unique
+  /// Restrict: a building can't be deleted while it has units.
+  buildingId   String            @map("building_id") @db.Uuid
+  building     Building          @relation(fields: [buildingId], references: [id], onDelete: Restrict)
+  /// Unit number as shown on the door, e.g. "101". Unique within the building.
+  number       String
   floor        Int
   owners       UnitOwner[]
   residents    UnitResident[]
@@ -62,6 +90,7 @@ model Unit {
   createdAt    DateTime          @default(now()) @map("created_at")
   updatedAt    DateTime          @updatedAt @map("updated_at")
 
+  @@unique([buildingId, number])
   @@index([floor])
   @@map("units")
 }
@@ -206,43 +235,80 @@ model UserIdentity {
   @@map("user_identities")
 }
 
-/// A position people can hold, e.g. board president or building supervisor. New roles are rows, not schema changes.
-/// HOA membership isn't a role: it comes from owning a unit.
-model Role {
-  id          String       @id @default(uuid()) @db.Uuid
-  /// Stable identifier used by clients, e.g. "BOARD_PRESIDENT".
-  code        String       @unique
-  /// Shown as the title, e.g. "President".
+enum CommitteeType {
+  BOARD
+  DISCIPLINARY
+  BUILDING_MANAGEMENT
+}
+
+/// One period of a committee type, e.g. the board that started 2027-01-01. A new period is a new row,
+/// so history is kept. Unique per building, type and start date.
+model Committee {
+  id          String            @id @default(uuid()) @db.Uuid
+  /// Restrict: a building can't be deleted while it has committees.
+  buildingId  String            @map("building_id") @db.Uuid
+  building    Building          @relation(fields: [buildingId], references: [id], onDelete: Restrict)
+  type        CommitteeType
   name        String
   description String
-  /// Board roles require the holder to own a unit, and appear in the `board` query.
-  isBoard     Boolean      @default(false) @map("is_board")
-  /// Most people who can serve in this role at the same time; null means no limit.
-  maxHolders  Int?         @map("max_holders")
-  sortOrder   Int          @default(0) @map("sort_order")
-  assignments PersonRole[]
-  createdAt   DateTime     @default(now()) @map("created_at")
-  updatedAt   DateTime     @updatedAt @map("updated_at")
+  startDate   DateTime          @map("start_date") @db.Date
+  /// Null while ongoing. Not before startDate (check constraint).
+  endDate     DateTime?         @map("end_date") @db.Date
+  /// Most members serving at the same time; null means no limit. At least 1 (check constraint).
+  maxMembers  Int?              @map("max_members")
+  members     CommitteeMember[]
+  createdAt   DateTime          @default(now()) @map("created_at")
+  updatedAt   DateTime          @updatedAt @map("updated_at")
+
+  @@unique([buildingId, type, startDate])
+  @@index([type, startDate])
+  @@index([name])
+  @@map("committees")
+}
+
+/// A position on a committee, e.g. board president or building supervisor. New roles are rows, not schema changes.
+/// HOA membership isn't a role: it comes from owning a unit.
+model Role {
+  id            String            @id @default(uuid()) @db.Uuid
+  /// Stable identifier used by clients, e.g. "BOARD_PRESIDENT". Uppercase letters, digits and _ (check constraint).
+  code          String            @unique
+  /// Shown as the title, e.g. "President".
+  name          String
+  description   String
+  /// The committee type this role belongs to. BOARD roles require the holder to own a unit.
+  committeeType CommitteeType     @map("committee_type")
+  /// Most people who can hold this role in one committee at the same time; null means no limit.
+  maxHolders    Int?              @map("max_holders")
+  sortOrder     Int               @default(0) @map("sort_order")
+  members       CommitteeMember[]
+  createdAt     DateTime          @default(now()) @map("created_at")
+  updatedAt     DateTime          @updatedAt @map("updated_at")
 
   @@map("roles")
 }
 
-/// A person serving in a role, with the dates of service when known. Ending a term sets serviceEnd; the row stays as history.
-model PersonRole {
-  id           String    @id @default(uuid()) @db.Uuid
-  personId     String    @map("person_id") @db.Uuid
-  person       Person    @relation(fields: [personId], references: [id], onDelete: Cascade)
-  roleId       String    @map("role_id") @db.Uuid
-  /// Restrict: a role can't be deleted while it's assigned.
-  role         Role      @relation(fields: [roleId], references: [id], onDelete: Restrict)
-  serviceStart DateTime? @map("service_start") @db.Date
-  serviceEnd   DateTime? @map("service_end") @db.Date
-  createdAt    DateTime  @default(now()) @map("created_at")
-  updatedAt    DateTime  @updatedAt @map("updated_at")
+/// A person serving on a committee in a role, with their own dates (within the committee's period).
+/// Ending a term sets endDate; the row stays as history.
+model CommitteeMember {
+  id          String    @id @default(uuid()) @db.Uuid
+  committeeId String    @map("committee_id") @db.Uuid
+  committee   Committee @relation(fields: [committeeId], references: [id], onDelete: Cascade)
+  personId    String    @map("person_id") @db.Uuid
+  person      Person    @relation(fields: [personId], references: [id], onDelete: Cascade)
+  /// Restrict: a role can't be deleted while someone holds it.
+  roleId      String    @map("role_id") @db.Uuid
+  role        Role      @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  /// Null means from the committee's start.
+  startDate   DateTime? @map("start_date") @db.Date
+  /// Null means until the committee ends.
+  endDate     DateTime? @map("end_date") @db.Date
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
 
+  @@index([committeeId, endDate])
   @@index([personId])
-  @@index([roleId, serviceEnd])
-  @@map("person_roles")
+  @@index([roleId])
+  @@map("committee_members")
 }
 
 model Announcement {
@@ -265,31 +331,48 @@ enum DocumentKind {
 enum DocumentResourceType {
   UNIT
   PERSON
+  BUILDING
+  COMMITTEE
+}
+
+/// What a document is about. Separate from `kind` (a file or a link).
+enum DocumentType {
+  GENERAL
+  MINUTE
+  FINANCIAL
+  LEGAL
+  NOTICE
+  OFFICIAL
 }
 
 /// A document entry: a file (PDF) or an external link. Only metadata and the URL are stored.
 model Document {
   id              String                @id @default(uuid()) @db.Uuid
   /// Slug path the document is filed under, e.g. "bylaws/amendments". Many documents share a path;
-  /// folder names are derived from it. Format enforced in prisma/sql/post-push.sql.
+  /// folder names are derived from it. Format enforced by a check constraint (0_init).
   namespacePrefix String                @map("namespace_prefix")
   kind            DocumentKind
+  type            DocumentType          @default(GENERAL)
   title           String
   description     String?
   url             String
   /// Order within the path (ascending).
   sortOrder       Int                   @default(0) @map("sort_order")
-  /// The unit or person the document belongs to; both null for a generic document.
+  /// The unit, person, building or committee the document belongs to; both null for a generic document.
   /// Polymorphic, so no foreign key: the API checks the record exists and blocks deleting it.
   resourceType    DocumentResourceType? @map("resource_type")
   resourceId      String?               @map("resource_id") @db.Uuid
+  /// Hidden from lists by default; admins can still list and restore it.
+  archivedAt      DateTime?             @map("archived_at")
+  /// Set by deleteDocument. The API treats it as gone everywhere; the row and its file are kept.
+  deletedAt       DateTime?             @map("deleted_at")
   createdAt       DateTime              @default(now()) @map("created_at")
   updatedAt       DateTime              @updatedAt @map("updated_at")
 
   sections DocumentSection[]
 
   @@index([namespacePrefix, sortOrder])
-  @@index([resourceType, resourceId])
+  @@index([resourceType, resourceId, type])
   @@map("documents")
 }
 

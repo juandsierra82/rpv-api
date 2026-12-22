@@ -3,7 +3,12 @@ import { copyFile, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { env } from '../src/config/env.ts'
 import { createPrismaClient } from '../src/db/prisma.ts'
-import type { DocumentKind, ResidentType } from '../src/generated/prisma/client.ts'
+import type {
+  CommitteeType,
+  DocumentKind,
+  DocumentType,
+  ResidentType,
+} from '../src/generated/prisma/client.ts'
 
 interface SeedPerson {
   /** Referenced by units and users in the same file. */
@@ -20,9 +25,20 @@ interface SeedUnit {
   residents: { person: string; type: ResidentType }[]
 }
 
+interface SeedBuilding {
+  name: string
+  street: string
+  city: string
+  state: string
+  zip: string
+  phone?: string
+}
+
 interface SeedDocument {
   namespacePrefix: string
   kind: DocumentKind
+  /** Defaults to GENERAL. */
+  type?: DocumentType
   title: string
   description?: string
   sortOrder?: number
@@ -44,27 +60,43 @@ interface SeedRole {
   code: string
   name: string
   description: string
-  isBoard?: boolean
+  committeeType: CommitteeType
   maxHolders?: number
   sortOrder?: number
 }
 
-interface SeedRoleAssignment {
-  person: string
-  /** A role `code`. */
-  role: string
+interface SeedCommittee {
+  type: CommitteeType
+  name: string
+  description: string
   /** YYYY-MM-DD */
-  serviceStart?: string
-  serviceEnd?: string
+  startDate: string
+  endDate?: string
+  maxMembers?: number
+}
+
+interface SeedCommitteeMember {
+  /** The committee's type; with several periods of a type, also give committeeStart. */
+  committee: CommitteeType
+  committeeStart?: string
+  person: string
+  /** A role `code` of the committee's type. */
+  role: string
+  /** YYYY-MM-DD; omit for the committee's own dates. */
+  startDate?: string
+  endDate?: string
 }
 
 interface SeedData {
+  /** The building every unit and committee in the file belongs to. */
+  building: SeedBuilding
   people: SeedPerson[]
   units: SeedUnit[]
   documents: SeedDocument[]
   users: SeedUser[]
   roles?: SeedRole[]
-  roleAssignments?: SeedRoleAssignment[]
+  committees?: SeedCommittee[]
+  committeeMembers?: SeedCommitteeMember[]
 }
 
 const date = (value: string | undefined) => (value ? new Date(`${value}T00:00:00.000Z`) : null)
@@ -84,6 +116,7 @@ try {
     users: await prisma.user.count(),
     documents: await prisma.document.count(),
     roles: await prisma.role.count(),
+    buildings: await prisma.building.count(),
   }
   const filled = Object.entries(counts).filter(([, count]) => count > 0)
   if (filled.length > 0) {
@@ -102,6 +135,8 @@ try {
         return id
       }
 
+      const { id: buildingId } = await tx.building.create({ data: data.building })
+
       for (const person of data.people) {
         if (personIds.has(person.key)) throw new Error(`Duplicate person key "${person.key}".`)
         const created = await tx.person.create({
@@ -112,7 +147,7 @@ try {
 
       for (const unit of data.units) {
         const { id: unitId } = await tx.unit.create({
-          data: { number: unit.number, floor: unit.floor },
+          data: { buildingId, number: unit.number, floor: unit.floor },
         })
         for (const owner of unit.owners) {
           await tx.unitOwner.create({ data: { unitId, personId: personId(owner) } })
@@ -137,6 +172,7 @@ try {
           data: {
             namespacePrefix: document.namespacePrefix,
             kind: document.kind,
+            type: document.type,
             title: document.title,
             description: document.description,
             sortOrder: document.sortOrder,
@@ -168,15 +204,40 @@ try {
         roleIds.set(role.code, created.id)
       }
 
-      for (const assignment of data.roleAssignments ?? []) {
-        const roleId = roleIds.get(assignment.role)
-        if (!roleId) throw new Error(`Unknown role code "${assignment.role}" in ${file}.`)
-        await tx.personRole.create({
+      const committees: { id: string; type: CommitteeType; startDate: string }[] = []
+      for (const committee of data.committees ?? []) {
+        const created = await tx.committee.create({
           data: {
-            personId: personId(assignment.person),
+            ...committee,
+            buildingId,
+            startDate: new Date(`${committee.startDate}T00:00:00.000Z`),
+            endDate: date(committee.endDate),
+          },
+        })
+        committees.push({ id: created.id, type: committee.type, startDate: committee.startDate })
+      }
+
+      // Seats are checked by the API's rules only when added through it; the seed trusts its file.
+      for (const member of data.committeeMembers ?? []) {
+        const matches = committees.filter(
+          (committee) =>
+            committee.type === member.committee &&
+            (!member.committeeStart || committee.startDate === member.committeeStart),
+        )
+        if (matches.length !== 1) {
+          throw new Error(
+            `Committee member ${member.person}: ${String(matches.length)} ${member.committee} committees match. Give committeeStart.`,
+          )
+        }
+        const roleId = roleIds.get(member.role)
+        if (!roleId) throw new Error(`Unknown role code "${member.role}" in ${file}.`)
+        await tx.committeeMember.create({
+          data: {
+            committeeId: matches[0]?.id ?? '',
+            personId: personId(member.person),
             roleId,
-            serviceStart: date(assignment.serviceStart),
-            serviceEnd: date(assignment.serviceEnd),
+            startDate: date(member.startDate),
+            endDate: date(member.endDate),
           },
         })
       }
@@ -187,7 +248,8 @@ try {
   console.log(
     `Seeded from ${file}: ${String(data.people.length)} people, ${String(data.units.length)} units, ` +
       `${String(data.documents.length)} documents, ${String(data.users.length)} users, ` +
-      `${String(data.roles?.length ?? 0)} roles, ${String(data.roleAssignments?.length ?? 0)} role assignments.`,
+      `${String(data.roles?.length ?? 0)} roles, ${String(data.committees?.length ?? 0)} committees, ` +
+      `${String(data.committeeMembers?.length ?? 0)} committee members.`,
   )
 } catch (error) {
   console.error(error instanceof Error ? error.message : error)

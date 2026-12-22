@@ -39,8 +39,9 @@ describe('createAccess', () => {
     expect(access.canReadPerson('p1')).toBe(true)
     expect(access.canReadPerson('p2')).toBe(false)
     expect(prisma.unitOwner.findMany).toHaveBeenCalledOnce()
+    // An archived person's links don't count.
     expect(prisma.unitOwner.findMany).toHaveBeenCalledWith({
-      where: { personId: 'p1' },
+      where: { personId: 'p1', person: { archivedAt: null } },
       select: { unitId: true },
     })
   })

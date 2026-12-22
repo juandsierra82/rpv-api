@@ -1,24 +1,32 @@
 import type { BoardMemberResolvers, QueryResolvers } from '../generated/resolvers-types.ts'
-import { ownedUnitNumbers, personFields } from './personFields.ts'
-import { currentWhere, roleOf } from './roles.ts'
-
-const boardOrder = [{ role: { sortOrder: 'asc' as const } }, { person: { name: 'asc' as const } }]
+import { activePerson, ownedUnitNumbers } from './personFields.ts'
+import { currentCommittee, dayWithin, memberList, seatFields, servingOn } from './committees.ts'
 
 export const boardQueries: QueryResolvers = {
-  board: (_parent, { asOf }, { prisma }) =>
-    prisma.personRole.findMany({
-      where: { ...currentWhere(asOf ?? undefined), role: { isBoard: true } },
-      orderBy: boardOrder,
-    }),
+  // The current BOARD committee (latest started, else the next one), and its seats on that day.
+  board: async (_parent, { asOf }, { prisma }) => {
+    const committee = await currentCommittee(prisma, 'BOARD', asOf ?? undefined)
+    if (!committee) return []
+    return prisma.committeeMember.findMany({
+      where: {
+        committeeId: committee.id,
+        ...servingOn(dayWithin(committee, asOf ?? undefined)),
+        ...activePerson,
+      },
+      ...memberList,
+    })
+  },
   boardMember: (_parent, { id }, { prisma }) =>
-    prisma.personRole.findFirst({ where: { id, role: { isBoard: true } } }),
+    prisma.committeeMember.findFirst({
+      where: { id, committee: { type: 'BOARD' }, ...activePerson },
+      include: memberList.include,
+    }),
 }
 
 export const BoardMember: BoardMemberResolvers = {
-  ...personFields,
-  title: async (member, _args, { prisma }) => (await roleOf(member, prisma)).name,
-  roleCode: async (member, _args, { prisma }) => (await roleOf(member, prisma)).code,
+  ...seatFields,
   unit: async (member, _args, { prisma }) =>
     (await ownedUnitNumbers(member.personId, prisma)).join(', '),
-  unitNumbers: (member, _args, { prisma }) => ownedUnitNumbers(member.personId, prisma),
+  serviceStart: (member) => member.startDate,
+  serviceEnd: (member) => member.endDate,
 }

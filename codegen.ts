@@ -16,7 +16,9 @@ const config: CodegenConfig = {
         mappers: {
           User: '../../generated/prisma/client.ts#User as UserModel',
           Person: '../../generated/prisma/client.ts#Person as PersonModel',
-          Unit: '../../generated/prisma/client.ts#Unit as UnitModel',
+          Unit: '../models.ts#UnitParent',
+          Building: '../../generated/prisma/client.ts#Building as BuildingModel',
+          Committee: '../../generated/prisma/client.ts#Committee as CommitteeModel',
           UnitOwner: '../../generated/prisma/client.ts#UnitOwner as UnitOwnerModel',
           UnitResident: '../../generated/prisma/client.ts#UnitResident as UnitResidentModel',
           UnitTransaction:
@@ -26,8 +28,8 @@ const config: CodegenConfig = {
           Role: '../../generated/prisma/client.ts#Role as RoleModel',
           SignInLink: '../../generated/prisma/client.ts#SignInLink as SignInLinkModel',
           CurrentUser: '../../auth/authService.ts#AuthUser',
-          RoleAssignment: '../../generated/prisma/client.ts#PersonRole as PersonRoleModel',
-          BoardMember: '../../generated/prisma/client.ts#PersonRole as PersonRoleModel',
+          CommitteeMember: '../models.ts#CommitteeMemberParent',
+          BoardMember: '../models.ts#CommitteeMemberParent',
           DocumentSection:
             '../../generated/prisma/client.ts#DocumentSection as DocumentSectionModel',
         },
