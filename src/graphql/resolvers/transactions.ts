@@ -5,6 +5,11 @@ import type {
 } from '../../generated/prisma/client.ts'
 import { signedAmountCents } from '../../ledger/balance.ts'
 import { assertNoPayments, checkTransactions, lockLedger } from '../../ledger/ledgerRules.ts'
+import {
+  assertNewBillsHaveDocuments,
+  checkTransactionDocuments,
+  createTransactionDocuments,
+} from '../../ledger/transactionDocuments.ts'
 import { matchToCharges, replaceMatches } from '../../ledger/paymentMatches.ts'
 import { badUserInput, conflict, forbidden, notFound, notNull } from '../errors.ts'
 import type {
@@ -140,8 +145,9 @@ export const transactionMutations: MutationResolvers = {
         include: transactionInclude,
       })
     }),
-  createTransactionGroup: (_parent, { input }, { prisma, currentUser }) =>
-    prisma.$transaction(async (tx) => {
+  createTransactionGroup: async (_parent, { input }, { prisma, currentUser, fileStorage }) => {
+    await checkTransactionDocuments(input.transactions, fileStorage)
+    return prisma.$transaction(async (tx) => {
       const description = requiredText(input.description, 'description')
       await lockLedger(tx)
       const { rows, payments } = await checkTransactions(tx, input.transactions)
@@ -155,10 +161,17 @@ export const transactionMutations: MutationResolvers = {
         },
       })
       await matchToCharges(tx, payments)
+      await createTransactionDocuments(
+        tx,
+        input.transactions,
+        rows.map((row) => row.data.id),
+      )
       return group
-    }),
-  updateTransactionGroup: (_parent, { id, input }, { prisma }) =>
-    prisma.$transaction(async (tx) => {
+    })
+  },
+  updateTransactionGroup: async (_parent, { id, input }, { prisma, fileStorage }) => {
+    await checkTransactionDocuments(input.transactions ?? [], fileStorage)
+    return prisma.$transaction(async (tx) => {
       const description = notNull(input.description, 'description')
       const inputs = notNull(input.transactions, 'transactions')
       await lockLedger(tx)
@@ -173,6 +186,7 @@ export const transactionMutations: MutationResolvers = {
           group.transactions,
         )
         await assertNoTransactionDocuments(tx, removedIds)
+        await assertNewBillsHaveDocuments(tx, inputs, group.transactions)
         await tx.paymentMatch.deleteMany({ where: { paymentId: { in: rematchedIds } } })
         await tx.transaction.deleteMany({ where: { id: { in: removedIds } } })
         for (const { isNew, data } of rows) {
@@ -182,6 +196,11 @@ export const transactionMutations: MutationResolvers = {
           data: rows.filter((row) => row.isNew).map((row) => ({ ...row.data, groupId: id })),
         })
         await matchToCharges(tx, payments)
+        await createTransactionDocuments(
+          tx,
+          inputs,
+          rows.map((row) => row.data.id),
+        )
       }
       return tx.transactionGroup.update({
         where: { id },
@@ -192,7 +211,8 @@ export const transactionMutations: MutationResolvers = {
           reference: input.reference,
         },
       })
-    }),
+    })
+  },
   deleteTransactionGroup: (_parent, { id }, { prisma }) =>
     prisma.$transaction(async (tx) => {
       await lockLedger(tx)

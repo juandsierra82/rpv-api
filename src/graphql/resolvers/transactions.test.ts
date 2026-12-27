@@ -54,12 +54,44 @@ function ledgerPrisma({ charges = [] }: { charges?: object[] } = {}) {
   return prisma
 }
 
+const invoice = {
+  title: 'Invoice 12',
+  filePath: '/files/documents/0b6f4f43-3b0e-4f4e-9c1d-1f2a3b4c5d6e/invoice.pdf',
+}
+const storage = (exists = true) => ({
+  createUpload: vi.fn(),
+  exists: vi.fn().mockResolvedValue(exists),
+  remove: vi.fn(),
+})
+/** A new project bill needs a document. */
+const withDocuments = (input: object) => {
+  const { transacteeType, kind, id } = input as Record<string, unknown>
+  return transacteeType === 'PROJECT' && kind === 'CHARGE' && !id
+    ? { documents: [invoice], ...input }
+    : input
+}
+
+/** The rows of the group that was created. */
+const savedRows = (prisma: MockPrisma) =>
+  (
+    prisma.transactionGroup.create.mock.calls[0]?.[0] as {
+      data: { transactions: { createMany: { data: object[] } } }
+    }
+  ).data.transactions.createMany.data
+
 const createGroup = (prisma: MockPrisma, transactions: object[], input: object = {}) =>
   run(
     transactionMutations.createTransactionGroup,
     {},
-    { input: { date, description: 'January maintenance', transactions, ...input } },
-    mockContext(prisma),
+    {
+      input: {
+        date,
+        description: 'January maintenance',
+        transactions: transactions.map(withDocuments),
+        ...input,
+      },
+    },
+    mockContext(prisma, { fileStorage: storage() }),
   )
 
 const group = {
@@ -183,12 +215,6 @@ describe('payments that apply to a charge', () => {
     fundingDirectiveId: 'f1',
     coveringPayments: [] as object[],
   }
-  const savedRows = (prisma: MockPrisma) =>
-    (
-      prisma.transactionGroup.create.mock.calls[0]?.[0] as {
-        data: { transactions: { createMany: { data: object[] } } }
-      }
-    ).data.transactions.createMany.data
 
   it("take the charge's vendor and directive", async () => {
     const prisma = ledgerPrisma({ charges: [charge] })
@@ -355,6 +381,75 @@ describe('setPaymentMatches', () => {
   })
 })
 
+describe('documents of new transactions', () => {
+  const create = (transactions: object[], fileStorage = storage(), prisma = ledgerPrisma()) => ({
+    prisma,
+    result: run(
+      transactionMutations.createTransactionGroup,
+      {},
+      { input: { date, description: 'Roof bill', transactions } },
+      mockContext(prisma, { fileStorage }),
+    ),
+  })
+
+  it('are saved with their transaction, as invoices', async () => {
+    const { prisma, result } = create([
+      { ...projectCharge, documents: [invoice, { ...invoice, title: 'Photos' }] },
+      { ...projectCharge, kind: 'PAYMENT' },
+    ])
+    await result
+    const [bill] = savedRows(prisma) as { id: string }[]
+    const saved = {
+      namespacePrefix: 'invoices',
+      kind: 'FILE',
+      type: 'INVOICE',
+      url: invoice.filePath,
+      resourceType: 'TRANSACTION',
+      resourceId: bill?.id,
+    }
+    expect(prisma.document.createMany).toHaveBeenCalledExactlyOnceWith({
+      data: [
+        { ...saved, title: 'Invoice 12', sortOrder: 0 },
+        { ...saved, title: 'Photos', sortOrder: 1 },
+      ],
+    })
+  })
+
+  it('are not needed for payments or unit charges', async () => {
+    const { prisma, result } = create([unitCharge, { ...projectCharge, kind: 'PAYMENT' }])
+    await result
+    expect(prisma.document.createMany).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a project bill without any', { ...projectCharge }, true, /at least one document/],
+    ['an empty list', { ...projectCharge, documents: [] }, true, /at least one document/],
+    ['a file not uploaded', { ...projectCharge, documents: [invoice] }, false, /not been uploaded/],
+    [
+      'an outside link',
+      { ...projectCharge, documents: [{ ...invoice, filePath: 'https://example.com/a.pdf' }] },
+      true,
+      /filePath from createDocumentUpload/,
+    ],
+    [
+      'a kept transaction',
+      { ...projectCharge, id: 't1', documents: [invoice] },
+      true,
+      /createDocument/,
+    ],
+    [
+      'more than 100',
+      { ...projectCharge, documents: Array.from({ length: 101 }, () => invoice) },
+      true,
+      /at most 100/,
+    ],
+  ])('refuses %s, and saves nothing', async (_case, input, exists, message) => {
+    const { prisma, result } = create([input], storage(exists))
+    await expectGraphQLError(result, 'BAD_USER_INPUT', message)
+    expect(prisma.transactionGroup.create).not.toHaveBeenCalled()
+  })
+})
+
 describe('updateTransactionGroup', () => {
   const update = (prisma: MockPrisma, input: object) =>
     run(transactionMutations.updateTransactionGroup, {}, { id: 'g1', input }, mockContext(prisma))
@@ -387,6 +482,20 @@ describe('updateTransactionGroup', () => {
     expect(prisma.transaction.createMany).toHaveBeenCalledWith({
       data: [{ ...row(unitCharge, 1), groupId: 'g1' }],
     })
+  })
+
+  it.each([
+    ['without', [], false],
+    ['with', [{ resourceId: 't1' }], true],
+  ])('a payment %s a document becoming a bill', async (_case, documents, isAllowed) => {
+    const prisma = ledgerPrisma()
+    const payment = { ...row({ ...projectCharge, kind: 'PAYMENT' }), id: 't1' }
+    prisma.transactionGroup.findUnique.mockResolvedValue({ ...group, transactions: [payment] })
+    prisma.document.findMany.mockResolvedValue(documents)
+    const result = update(prisma, { transactions: [{ id: 't1', ...projectCharge }] })
+    if (isAllowed) await result
+    else await expectGraphQLError(result, 'BAD_USER_INPUT', /at least one document/)
+    expect(prisma.transaction.update).toHaveBeenCalledTimes(isAllowed ? 1 : 0)
   })
 
   it.each(['date', 'description', 'transactions'])('rejects a null %s', async (field) => {

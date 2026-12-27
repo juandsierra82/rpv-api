@@ -41,7 +41,7 @@ enum DocumentType {
   NOTICE
   "The association's official documents: bylaws, rules, forms."
   OFFICIAL
-  "Bills from vendors. Only admins see these documents and their files; for everyone else, guests included, lists leave them out."
+  "Vendors' bills, and receipts for paying them. Only admins see these documents and their files; for everyone else, guests included, lists leave them out."
   INVOICE
 }
 
@@ -1311,6 +1311,14 @@ input TransactionInput {
   method: PaymentMethod
   "Payments only: a charge of the same unit or project, already saved. Matches the payment to it, up to what is still owed; the rest is credit. On a kept transaction, omitted leaves its matches as they are and null removes them. To split a payment, use setPaymentMatches."
   appliesToId: ID
+  "New transactions only. Required for a project's charge: at least one, e.g. the invoice (a saved payment can't become one without). Optional for payments. Saved with the transaction as INVOICE documents, so only admins see them. Up to 100 in a group."
+  documents: [TransactionDocumentInput!]
+}
+
+input TransactionDocumentInput {
+  title: String!
+  "The filePath from createDocumentUpload, once the file is uploaded."
+  filePath: String!
 }
 
 input PaymentMatchInput {
@@ -1661,7 +1669,7 @@ type Mutation {
   charge, or more than the payment has or the charge still owes. CONFLICT when either was reversed.
   """
   setPaymentMatches(paymentId: ID!, matches: [PaymentMatchInput!]!): Transaction!
-  "Saves the group and its transactions together, or nothing."
+  "Saves the group, its transactions and their documents together, or nothing. BAD_USER_INPUT for a project's charge without documents."
   createTransactionGroup(input: CreateTransactionGroupInput!): TransactionGroup!
   "CONFLICT once sent, when removing a charge that has payments, when moving a matched transaction or lowering it below what is matched, or when changing the transactions of a reversed or reversing group."
   updateTransactionGroup(id: ID!, input: UpdateTransactionGroupInput!): TransactionGroup!

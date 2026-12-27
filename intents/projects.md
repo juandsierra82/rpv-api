@@ -245,20 +245,11 @@ type Mutation {
 
 **Removed:** `UnitTransaction`, `unitTransaction(id)` and `create/update/deleteUnitTransaction`. The website doesn't use them.
 
-## For the website: a project's Transactions section
-What the user asked for (2026-12-27). The API has all of it; the website part isn't built.
-
-- **Add charge** and **Add payment** instead of "Add bill". Each is added on its own: a payment doesn't have to start from a bill.
-  - Both use `createTransactionGroup` with one transaction: `transacteeType: PROJECT`, `transacteeId`, `kind: CHARGE` or `PAYMENT`, `amountCents`, `vendorId?`. `description` is required on charges, optional on payments; the group always needs one.
-  - A payment can pick a charge of the project (`appliesToId`), and then takes its vendor. Without one it's saved as credit: it counts in the project's `paidCents` but in no bill's. A payment above what a charge owes is fine too; the rest is credit.
-  - List both: `transactions { kind amountCents description vendor { name } group { date } paidCents balanceCents unmatchedCents }`. Today the page only loads `kind: CHARGE`, so a payment on its own wouldn't show. Leave out negative amounts (reversals).
-  - To match a payment later: `setPaymentMatches(paymentId, matches: [{ chargeId, amountCents }])`.
-- **Add invoices**, in the same section: drop files or a folder, like the other documents.
-  - Same `createDocumentUpload` and `createDocument`, with `type: INVOICE`, `resourceType: PROJECT`, `resourceId`. No type picker needed there.
-  - List them with `documents(type: INVOICE)`. Without `type`, `Project.documents` still includes invoices, so the Documents section should leave them out, or they show twice.
-  - Only admins see invoices, so show this part only to them. For anyone else `documents` leaves invoices out and their files answer 403.
-  - `INVOICE` is a new `DocumentType`: run codegen and add its label to `DOCUMENT_TYPE_LABELS`.
-  - An invoice can also belong to one charge: `resourceType: TRANSACTION` with the charge's id, read from `Transaction.documents`. It isn't in the project's list then.
+## A project's Transactions section (built 2026-12-27, API and website)
+- **Add bill/payment** (`rpv-frontend/src/components/ProjectBills/`): one form for both. Each saves one transaction with `createTransactionGroup`.
+- **A bill needs at least one document;** the API refuses one without (`TransactionInput.documents`: `title` and the `filePath` from `createDocumentUpload`). Payments don't need any for now. This is for projects' charges, not units'. Bills saved before this rule stay as they are.
+- Files are uploaded first, then the transaction and its documents are saved together, or nothing. They're `INVOICE` documents of the transaction, in the folder `invoices`, so only admins see them. They're in `Transaction.documents`, not in `Project.documents`.
+- A payment can be for a bill (`appliesToId`) or for none yet: it counts in the project's `paidCents`, and its `unmatchedCents` is credit. Matching it later (`setPaymentMatches`) isn't on the website yet.
 
 ## For the website: workflows (changed 2026-12-27)
 - `WorkflowStep.isReady` is now false while its workflow waits for another, so `StepGraph.tsx` no longer has to check that itself (`isOpen`). `waitingOn` can then be empty.

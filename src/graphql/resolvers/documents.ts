@@ -95,7 +95,13 @@ export function safeFileName(name: string): string {
  * the url doesn't change.
  */
 async function checkStoredFile(url: string, fileStorage: FileStorage | null): Promise<void> {
-  if (!isStoredFile(url)) return
+  if (isStoredFile(url)) await checkUploadedFile(url, fileStorage)
+}
+
+export async function checkUploadedFile(
+  url: string,
+  fileStorage: FileStorage | null,
+): Promise<void> {
   if (!DOCUMENT_FILE.test(url)) {
     throw badUserInput('A stored file must be the filePath from createDocumentUpload.')
   }

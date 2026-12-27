@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { fundingMutations } from '../graphql/resolvers/funding.ts'
 import { Transaction, transactionMutations } from '../graphql/resolvers/transactions.ts'
@@ -25,7 +26,14 @@ beforeAll(async () => {
   directive = await add.directive()
   admin = await add.user()
   await insert('project_funding', { project_id: project, funding_directive_id: directive })
-  context = adminContext(db, admin)
+  context = {
+    ...adminContext(db, admin),
+    fileStorage: {
+      createUpload: () => Promise.reject(new Error('Not used')),
+      exists: () => Promise.resolve(true),
+      remove: () => Promise.resolve(),
+    },
+  }
 })
 
 interface Group {
@@ -59,6 +67,11 @@ const reverse = (id: string) =>
 const markSent = (id: string) =>
   run(transactionMutations.markTransactionGroupsSent, {}, { ids: [id] }, context)
 
+const invoice = {
+  title: 'Invoice',
+  filePath: '/files/documents/0b6f4f43-3b0e-4f4e-9c1d-1f2a3b4c5d6e/invoice.pdf',
+}
+
 const unitEntry = (kind: string, amountCents: number, fields: object = {}) => ({
   transacteeType: 'UNIT',
   transacteeId: unit,
@@ -73,6 +86,7 @@ const projectEntry = (kind: string, amountCents: number, fields: object = {}) =>
   transacteeId: project,
   vendorId: vendor,
   fundingDirectiveId: directive,
+  ...(kind === 'CHARGE' && !('id' in fields) && { documents: [invoice] }),
   ...fields,
 })
 
@@ -201,6 +215,12 @@ describe('stored totals', () => {
 
   it('go back after deleting or reversing a group', async () => {
     const deleted = await createGroup([projectEntry('CHARGE', 1000)])
+    const bill = { resourceType: 'TRANSACTION' as const, resourceId: await firstId(deleted) }
+    expect(await db.prisma.document.findMany({ where: bill })).toMatchObject([
+      { title: 'Invoice', type: 'INVOICE', url: invoice.filePath },
+    ])
+    await expectGraphQLError(deleteGroup(deleted.id), 'CONFLICT', /documents/)
+    await db.prisma.document.updateMany({ where: bill, data: { deletedAt: new Date() } })
     expect(await changeIn('projects', project, () => deleteGroup(deleted.id))).toEqual([-1000, 0])
 
     const charge = await createGroup([projectEntry('CHARGE', 1000)])
@@ -491,6 +511,62 @@ describe('payment matches', () => {
       ),
     )
     expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected'])
+  })
+
+  describe('hold their records until saved', () => {
+    /** Runs `change` in an open transaction, then checks which rows it keeps others from locking. */
+    async function whileChanging(
+      change: (client: PoolClient) => Promise<unknown>,
+      check: () => Promise<void>,
+    ) {
+      const client = await db.pool.connect()
+      try {
+        await client.query('BEGIN')
+        await change(client)
+        await check()
+      } finally {
+        await client.query('ROLLBACK')
+        client.release()
+      }
+    }
+    const lock = (table: string, id: string, strength: string) =>
+      sql(`SELECT 1 FROM ${table} WHERE id = $1 FOR ${strength} NOWAIT`, [id])
+    const busy = /could not obtain lock/
+
+    it('a match: both transactions and their groups', async () => {
+      const charge = await entry('CHARGE', 100)
+      const payment = await entry('PAYMENT', 100)
+      await whileChanging(
+        (client) =>
+          client.query(
+            `INSERT INTO payment_matches (id, payment_id, charge_id, amount_cents, updated_at)
+             VALUES (gen_random_uuid(), $1, $2, 60, now())`,
+            [payment, charge],
+          ),
+        async () => {
+          for (const id of [charge, payment]) {
+            await expectRefused(lock('transactions', id, 'NO KEY UPDATE'), busy)
+            await expectRefused(
+              lock('transaction_groups', await groupOf(id), 'NO KEY UPDATE'),
+              busy,
+            )
+          }
+        },
+      )
+    })
+
+    it('a reversal: the group it reverses', async () => {
+      const group = await groupOf(await entry('CHARGE', 100))
+      await whileChanging(
+        (client) =>
+          client.query(
+            `INSERT INTO transaction_groups (id, date, description, reverses_group_id, updated_at)
+             VALUES (gen_random_uuid(), '2027-02-01', 'Reversal', $1, now())`,
+            [group],
+          ),
+        () => expectRefused(lock('transaction_groups', group, 'SHARE'), busy),
+      )
+    })
   })
 
   it('are refused on a reversed charge or payment, and on a reversal', async () => {
