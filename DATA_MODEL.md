@@ -498,6 +498,7 @@ Added by hand to `0_init` and `projects_vendors_ledger`, because Prisma can't de
 | `Project.isOngoing` | no `projected_end_date` |
 | `Transaction.paidCents`, `Transaction.balanceCents` | charges only: the payments that apply to it, and what is still owed; null on payments and reversals |
 | `Project.percentComplete`, `Workflow.percentComplete` | done steps ÷ all steps (a project leaves out archived workflows) |
+| `Project.currentWorkflow`, `currentSteps` | the first active workflow with a pending step; the steps that can be done now, also in later workflows that don't have to wait (`parent_required`) |
 | `WorkflowStep.isReady`, `waitingOn`, `Workflow.currentSteps` | the steps' links and actual end dates |
 | `Document.url` | a full URL on the API for stored files |
 

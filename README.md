@@ -341,7 +341,7 @@ curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKE
 | Committee | `committeeById(id)`, `Committee.members(current)` | `createCommittee`, `updateCommittee`, `deleteCommittee` |
 | Committee member | `Committee.members`, `Person.committeeMemberships(current)` | `addCommitteeMember`, `updateCommitteeMember`, `removeCommitteeMember` |
 | Board | `board(asOf)`, `boardMember(id)` | via the BOARD committee's members |
-| Project | `projects(buildingId)`, `project(id, slug)`, `Building.projects` | `createProject`, `updateProject`, `deleteProject` |
+| Project | `projects(buildingId)`, `project(id, slug)`, `Building.projects`, `Project.currentWorkflow` / `currentSteps` | `createProject`, `updateProject`, `deleteProject` |
 | Workflow | `workflow(id)`, `Project.workflows(filterByStatus)` | `createWorkflow`, `updateWorkflow`, `moveWorkflow`, `archiveWorkflow`, `unarchiveWorkflow`, `deleteWorkflow` |
 | Workflow step | `Workflow.steps` / `currentSteps`, `WorkflowStep.parents` / `children` / `waitingOn` | `createWorkflowStep`, `updateWorkflowStep`, `deleteWorkflowStep`, `setWorkflowStepLinks` |
 | Access (invites) | `Person.access` | `invitePerson`, `resendInvite`, `removeAccess`, `restoreAccess` |

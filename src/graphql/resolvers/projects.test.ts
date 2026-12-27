@@ -649,6 +649,149 @@ describe('Project fields', () => {
   })
 })
 
+describe('Project.currentWorkflow and currentSteps', () => {
+  interface Setup {
+    done?: string[]
+    /** Workflows that don't require the one before them. */
+    optional?: string[]
+    archived?: string[]
+  }
+  const planning = ['inspect', 'approve']
+  const construction = ['permit', 'order', 'remove', 'install']
+
+  /**
+   * planning: inspect → approve
+   * construction: permit → order (optional) and remove (required) → install (requires both)
+   * closeout: final
+   */
+  function roof({ done = [], optional = [], archived = [] }: Setup) {
+    const steps = (...items: [id: string, ...parents: object[]][]) =>
+      items.map(([id, ...parents]) =>
+        makeStep(id, parents, { actualEndDate: done.includes(id) ? now : null }),
+      )
+    const workflow = (id: string, parentId: string | null, items: object[]) =>
+      makeWorkflow(id, items, {
+        parentId,
+        parentRequired: !optional.includes(id),
+        archivedAt: archived.includes(id) ? now : null,
+      })
+    // Not in order: the database doesn't promise one.
+    return [
+      workflow('closeout', 'construction', steps(['final'])),
+      workflow(
+        'construction',
+        'planning',
+        steps(
+          ['install', parentLink('install', 'order'), parentLink('install', 'remove')],
+          ['remove', parentLink('remove', 'permit')],
+          ['order', parentLink('order', 'permit', false)],
+          ['permit'],
+        ),
+      ),
+      workflow('planning', null, steps(['approve', parentLink('approve', 'inspect')], ['inspect'])),
+    ]
+  }
+
+  async function current(workflows: object[]) {
+    const prisma = mockPrisma()
+    const load = mockRelation(prisma.project, 'workflows', workflows)
+    const context = mockContext(prisma)
+    const workflow = (await run(Project.currentWorkflow, project, {}, context)) as {
+      id: string
+    } | null
+    const steps = (await run(Project.currentSteps, project, {}, context)) as {
+      id: string
+      workflow: { id: string }
+    }[]
+    return {
+      load,
+      workflow: workflow?.id ?? null,
+      steps: steps.map((step) => `${step.workflow.id}: ${step.id}`),
+    }
+  }
+
+  it.each<[name: string, setup: Setup, workflow: string | null, steps: string[]]>([
+    ['nothing done', {}, 'planning', ['planning: inspect']],
+    ['a workflow half done', { done: ['inspect'] }, 'planning', ['planning: approve']],
+    [
+      'an optional parent step does not hold back the next one',
+      { done: planning },
+      'construction',
+      ['construction: permit', 'construction: order'],
+    ],
+    [
+      'side by side steps',
+      { done: [...planning, 'permit'] },
+      'construction',
+      ['construction: order', 'construction: remove'],
+    ],
+    [
+      'a step waits for all its required parents',
+      { done: [...planning, 'permit', 'order'] },
+      'construction',
+      ['construction: remove'],
+    ],
+    [
+      'both required parents done',
+      { done: [...planning, 'permit', 'order', 'remove'] },
+      'construction',
+      ['construction: install'],
+    ],
+    [
+      'the last workflow',
+      { done: [...planning, ...construction] },
+      'closeout',
+      ['closeout: final'],
+    ],
+    ['everything done', { done: [...planning, ...construction, 'final'] }, null, []],
+    [
+      'a workflow that does not require the one before runs in parallel',
+      { optional: ['construction'] },
+      'planning',
+      ['planning: inspect', 'construction: permit', 'construction: order'],
+    ],
+    [
+      'only the workflow directly before counts',
+      { done: construction },
+      'planning',
+      ['planning: inspect', 'closeout: final'],
+    ],
+    [
+      'none requires the one before',
+      { optional: ['construction', 'closeout'] },
+      'planning',
+      ['planning: inspect', 'construction: permit', 'construction: order', 'closeout: final'],
+    ],
+    [
+      'an archived workflow is skipped and holds nothing back',
+      { archived: ['planning'] },
+      'construction',
+      ['construction: permit', 'construction: order'],
+    ],
+    ['all archived', { archived: ['planning', 'construction', 'closeout'] }, null, []],
+  ])('%s', async (_name, setup, workflow, steps) => {
+    expect(await current(roof(setup))).toMatchObject({ workflow, steps })
+  })
+
+  it('a project without workflows, or with one without steps, has none', async () => {
+    expect(await current([])).toMatchObject({ workflow: null, steps: [] })
+    expect(await current([makeWorkflow('w1')])).toMatchObject({ workflow: null, steps: [] })
+  })
+
+  it('a workflow without steps does not hold back the next one', async () => {
+    const next = makeWorkflow('w2', [makeStep('a')], { parentId: 'w1' })
+    expect(await current([makeWorkflow('w1'), next])).toMatchObject({
+      workflow: 'w2',
+      steps: ['w2: a'],
+    })
+  })
+
+  it('loads the steps and links with the workflows', async () => {
+    const { load } = await current(roof({}))
+    expect(load).toHaveBeenCalledWith({ include: { steps: { include: { parents: true } } } })
+  })
+})
+
 describe('Workflow and WorkflowStep fields', () => {
   const graph = makeWorkflow('w1', [
     makeStep('c', [parentLink('c', 'b'), parentLink('c', 'a', false)]),

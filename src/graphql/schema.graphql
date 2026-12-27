@@ -414,6 +414,10 @@ type Project {
   building: Building!
   "From first to last. Workflows form one line: each follows at most one other. By default only active ones; ARCHIVED lists only archived ones, ALL both."
   workflows(filterByStatus: WorkflowStatus = ACTIVE): [Workflow!]!
+  "The first active (not archived) workflow with a step that isn't done; null when every step is done or there are none."
+  currentWorkflow: Workflow
+  "The steps that can be done now, in workflow order: not done, and every required step before them is. From currentWorkflow, and from later workflows that don't require the one before them (parentRequired false) or whose required one has all its steps done. Empty when currentWorkflow is null."
+  currentSteps: [WorkflowStep!]!
   "Percent of the active (not archived) workflows' steps that are done, 0–100; 0 without steps."
   percentComplete: Int!
   "At every level: the project, its workflows and their steps."
@@ -471,7 +475,7 @@ type Workflow {
   percentComplete: Int!
   "Parents before children; steps side by side by sortOrder, then name."
   steps: [WorkflowStep!]!
-  "The pending steps that can be done now (isReady). Can be several, one per branch."
+  "This workflow's pending steps that can be done now (isReady), whether or not the workflows before it are done. Can be several, one per branch. For where the project is, see Project.currentSteps."
   currentSteps: [WorkflowStep!]!
   "The workflow and its steps."
   vendorAssignments(current: Boolean = true): [VendorAssignment!]!

@@ -83,6 +83,26 @@ export function orderWorkflows<T extends Workflow>(workflows: T[]): T[] {
   return ordered
 }
 
+const hasPendingSteps = (workflow: WorkflowGraph) =>
+  workflow.steps.some((step) => !step.actualEndDate)
+
+/**
+ * The active workflows with pending steps that can be worked on now, in the order given. One that
+ * requires its parent waits until the parent's steps are done; an archived parent doesn't count.
+ * The first is the project's current workflow.
+ */
+export function openWorkflows(workflows: WorkflowGraph[]): WorkflowGraph[] {
+  const byId = new Map(workflows.map((workflow) => [workflow.id, workflow]))
+  return workflows.filter((workflow) => {
+    if (workflow.archivedAt || !hasPendingSteps(workflow)) return false
+    const parent = workflow.parentId ? byId.get(workflow.parentId) : undefined
+    return !(workflow.parentRequired && parent && !parent.archivedAt && hasPendingSteps(parent))
+  })
+}
+
+export const readySteps = (workflow: WorkflowGraph): StepWithParents[] =>
+  orderSteps(workflow).filter((step) => isReady(workflow, step))
+
 /** What's wrong with a workflow's links, or null. `stepIds` are the workflow's steps. */
 export function linksProblem(stepIds: string[], links: StepLink[]): string | null {
   const parents = new Map(stepIds.map((id) => [id, new Set<string>()]))

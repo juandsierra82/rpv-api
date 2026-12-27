@@ -10,10 +10,12 @@ import {
   linksOf,
   linksProblem,
   linksWithout,
+  openWorkflows,
   orderSteps,
   orderWorkflows,
   parentsOf,
   percentComplete,
+  readySteps,
   waitingOn,
   workflowInclude,
   type StepLink,
@@ -474,6 +476,12 @@ export const Project: ProjectResolvers = {
         filterByStatus === 'ALL' ||
         (workflow.archivedAt !== null) === (filterByStatus === 'ARCHIVED'),
     ),
+  currentWorkflow: async (project, _args, { prisma }) =>
+    openWorkflows(await workflowsOf(project, prisma))[0] ?? null,
+  currentSteps: async (project, _args, { prisma }) =>
+    openWorkflows(await workflowsOf(project, prisma)).flatMap((workflow) =>
+      readySteps(workflow).map(withWorkflow(workflow)),
+    ),
   percentComplete: async (project, _args, { prisma }) =>
     percentComplete(
       (await workflowsOf(project, prisma)).flatMap((workflow) =>
@@ -500,10 +508,7 @@ export const Workflow: WorkflowResolvers = {
   isCompleted: (workflow) => workflow.actualEndDate !== null,
   percentComplete: (workflow) => percentComplete(workflow.steps),
   steps: (workflow) => orderSteps(workflow).map(withWorkflow(workflow)),
-  currentSteps: (workflow) =>
-    orderSteps(workflow)
-      .filter((step) => isReady(workflow, step))
-      .map(withWorkflow(workflow)),
+  currentSteps: (workflow) => readySteps(workflow).map(withWorkflow(workflow)),
 }
 
 export const WorkflowStep: WorkflowStepResolvers = {
