@@ -22,6 +22,7 @@
   "include": [
     "src",
     "scripts",
+    "deploy",
     "prisma7.config.ts",
     "codegen.ts",
     "vitest.config.ts",

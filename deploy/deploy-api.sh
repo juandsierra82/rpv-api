@@ -80,9 +80,12 @@ deploy() {
   local assume_yes="${1:-}"
 
   step "Checking the working tree"
-  if [[ -n "$(git status --porcelain)" ]]; then
-    echo "Warning: uncommitted changes are NOT deployed; only the last commit is."
-    git status --short
+  # The checks below run on these files, but the last commit is what goes out: they must be the same.
+  local changes
+  changes="$(git status --porcelain)"
+  if [[ -n "$changes" ]]; then
+    printf '%s\n' "$changes"
+    fail "there are uncommitted changes. Commit or stash them (new files too), then deploy again."
   fi
   local id
   id="$(git rev-parse --short=12 HEAD)"
@@ -92,6 +95,14 @@ deploy() {
   yarn -s typecheck
   yarn -s lint
   yarn -s format:check
+
+  # deploy-api.test.ts fails if any of these checks is removed.
+  # --allowOnly=false: a leftover `.only`, which would skip the other tests, counts as a failure.
+  step "Unit tests"
+  yarn -s test --allowOnly=false
+
+  step "Database tests (on a temporary local Postgres)"
+  yarn -s test:db --allowOnly=false
 
   step "Checking the server"
   check_server

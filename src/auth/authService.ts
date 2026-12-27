@@ -49,8 +49,8 @@ export async function findAuthUser(
     where,
     include: { person: { select: { archivedAt: true } } },
   })
-  // An archived person's account can't sign in (same answer as not invited).
-  if (!user || user.person?.archivedAt) return null
+  // Without access, or with an archived person, an account can't sign in (same answer as not invited).
+  if (!user || user.deactivatedAt || user.person?.archivedAt) return null
   return {
     id: user.id,
     name: user.name ?? user.email,

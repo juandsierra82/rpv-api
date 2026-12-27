@@ -84,15 +84,16 @@ The script does these steps in order. Each can also be run by hand. In the serve
 docker compose -f /srv/rpv/api/releases/$ID/deploy/compose.yaml --env-file /srv/rpv/api/.env --env-file /srv/rpv/api/release.env
 ```
 
-1. **Commit.** Only committed code goes out.
+1. **Commit.** Only committed code goes out, and `yarn deploy` refuses to run with uncommitted changes.
    ```
    git status
    ID=$(git rev-parse --short=12 HEAD)
    ```
 2. **Run the checks.**
    ```
-   yarn typecheck && yarn lint && yarn format:check
+   yarn typecheck && yarn lint && yarn format:check && yarn test --allowOnly=false && yarn test:db --allowOnly=false
    ```
+   `--allowOnly=false` makes a leftover `.only` in a test count as a failure; it would silently skip the other tests.
 3. **Upload the commit.**
    ```
    git archive --format=tar HEAD | ssh rpv "mkdir -p /srv/rpv/api/releases/$ID && tar -x -C /srv/rpv/api/releases/$ID"

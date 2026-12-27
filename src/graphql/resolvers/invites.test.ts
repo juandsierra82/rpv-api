@@ -5,7 +5,6 @@ import {
   mockContext,
   mockPrisma,
   mockRelation,
-  prismaError,
   run,
 } from '../../test/helpers.ts'
 import { accessFields, accessOf, inviteMutations } from './invites.ts'
@@ -25,8 +24,12 @@ const account = (fields: object = {}) => ({
   isAdmin: false,
   inviteSentAt: daysAgo(1),
   identities: [],
+  deactivatedAt: null,
+  deactivatedBy: null,
   ...fields,
 })
+const removed = () =>
+  account({ identities: [{ id: 'i1' }], deactivatedAt: daysAgo(2), deactivatedBy: admin })
 const person = (fields: object = {}) => ({
   id: 'p1',
   name: 'Ana Ruiz',
@@ -38,7 +41,7 @@ const person = (fields: object = {}) => ({
 
 function cognito() {
   const fn = () => vi.fn<(email: string) => Promise<void>>()
-  return { invite: fn(), resend: fn(), remove: fn() } satisfies CognitoAdmin
+  return { invite: fn(), resend: fn(), disable: fn(), enable: fn() } satisfies CognitoAdmin
 }
 
 beforeEach(() => {
@@ -55,9 +58,21 @@ describe('accessOf', () => {
     ['invited yesterday', account(), 'INVITED'],
     ['added by hand, never signed in', account({ inviteSentAt: null }), 'INVITED'],
     ['invited 8 days ago', account({ inviteSentAt: daysAgo(8) }), 'EXPIRED'],
+    ['access removed', removed(), 'DEACTIVATED'],
     ['signed in', account({ inviteSentAt: daysAgo(30), identities: [{ id: 'i1' }] }), 'ACTIVE'],
   ])('%s → %s', (_name, user, status) => {
     expect(accessOf(user as never, NOW.getTime()).status).toBe(status)
+  })
+
+  it('access removed: when and by whom, and the invite date stays', () => {
+    const user = account({ deactivatedAt: daysAgo(0), deactivatedBy: admin })
+    expect(accessOf(user as never, NOW.getTime())).toMatchObject({
+      status: 'DEACTIVATED',
+      invitedAt: daysAgo(1),
+      inviteExpiresAt: null,
+      deactivatedAt: NOW,
+      deactivatedBy: admin,
+    })
   })
 
   it('the invite expires 7 days after it was sent; no expiry once signed in', () => {
@@ -67,6 +82,8 @@ describe('accessOf', () => {
       isAdmin: false,
       invitedAt: daysAgo(1),
       inviteExpiresAt: new Date(daysAgo(1).getTime() + 7 * 24 * 60 * 60 * 1000),
+      deactivatedAt: null,
+      deactivatedBy: null,
     })
     expect(
       accessOf(account({ identities: [{ id: 'i1' }] }) as never, NOW.getTime()).inviteExpiresAt,
@@ -86,7 +103,7 @@ describe('Person.access', () => {
       run(accessFields.access, { id: 'p1' }, {}, mockContext(prisma, { currentUser: admin })),
     ).resolves.toMatchObject({ status: 'INVITED' })
     expect(user).toHaveBeenCalledWith({
-      include: { identities: { select: { id: true }, take: 1 } },
+      include: { identities: { select: { id: true }, take: 1 }, deactivatedBy: true },
     })
   })
 })
@@ -134,6 +151,7 @@ describe('invitePerson', () => {
     ['an archived person', person({ archivedAt: daysAgo(3) }), null, 'BAD_USER_INPUT'],
     ['a person without an email', person({ email: '  ' }), null, 'BAD_USER_INPUT'],
     ['a person with an account', person({ user: account() }), null, 'CONFLICT'],
+    ['a person whose access was removed', person({ user: removed() }), null, 'CONFLICT'],
     ['an email used by another account', person(), { id: 'u9' }, 'CONFLICT'],
   ])('refuses %s', async (_name, found, emailTaken, code) => {
     const prisma = mockPrisma()
@@ -193,6 +211,7 @@ describe('resendInvite', () => {
   it.each([
     ['an unknown person', null, 'BAD_USER_INPUT'],
     ['a person without an account', person(), 'CONFLICT'],
+    ['a person whose access was removed', person({ user: removed() }), 'CONFLICT'],
     [
       'a person who has signed in',
       person({ user: account({ identities: [{ id: 'i1' }] }) }),
@@ -209,55 +228,64 @@ describe('resendInvite', () => {
   })
 })
 
-describe('removeAccess', () => {
-  it('deletes the account and the Cognito user', async () => {
+type Refused = [name: string, found: object | null, code: string][]
+
+describe.each([
+  {
+    name: 'removeAccess',
+    mutation: inviteMutations.removeAccess,
+    user: account(),
+    data: { deactivatedAt: NOW, deactivatedById: 'u-admin' },
+    cognitoAction: 'disable' as const,
+    refused: [
+      ['a person without an account', person(), 'CONFLICT'],
+      ["the caller's own account", person({ user: account({ id: 'u-admin' }) }), 'CONFLICT'],
+      ['access that was already removed', person({ user: removed() }), 'CONFLICT'],
+    ] as Refused,
+  },
+  {
+    name: 'restoreAccess',
+    mutation: inviteMutations.restoreAccess,
+    user: removed(),
+    data: { deactivatedAt: null, deactivatedById: null },
+    cognitoAction: 'enable' as const,
+    refused: [
+      ['a person without an account', person(), 'CONFLICT'],
+      ['access that was not removed', person({ user: account() }), 'CONFLICT'],
+      ['an archived person', person({ archivedAt: daysAgo(1), user: removed() }), 'BAD_USER_INPUT'],
+    ] as Refused,
+  },
+])('$name', ({ mutation, user, data, cognitoAction, refused }) => {
+  function call(found: object | null) {
     const prisma = mockPrisma()
     const cognitoAdmin = cognito()
-    prisma.person.findUnique.mockResolvedValue(person({ user: account() }))
-    await run(
-      inviteMutations.removeAccess,
-      {},
-      { personId: 'p1' },
-      mockContext(prisma, { cognitoAdmin, currentUser: admin }),
-    )
-    expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id: 'u1' } })
-    expect(cognitoAdmin.remove).toHaveBeenCalledWith('ana@example.com')
-  })
-
-  it('keeps the Cognito user when the account wrote notes', async () => {
-    const prisma = mockPrisma()
-    const cognitoAdmin = cognito()
-    prisma.person.findUnique.mockResolvedValue(person({ user: account() }))
-    prisma.user.delete.mockRejectedValue(prismaError('P2003'))
-    await expectGraphQLError(
-      run(
-        inviteMutations.removeAccess,
-        {},
-        { personId: 'p1' },
-        mockContext(prisma, { cognitoAdmin, currentUser: admin }),
-      ),
-      'CONFLICT',
-      /wrote notes/,
-    )
-    expect(cognitoAdmin.remove).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    ['an unknown person', null, 'BAD_USER_INPUT'],
-    ['a person without an account', person(), 'CONFLICT'],
-    ["the caller's own account", person({ user: account({ id: 'u-admin' }) }), 'CONFLICT'],
-  ])('refuses %s', async (_name, found, code) => {
-    const prisma = mockPrisma()
     prisma.person.findUnique.mockResolvedValue(found)
-    await expectGraphQLError(
-      run(
-        inviteMutations.removeAccess,
-        {},
-        { personId: 'p1' },
-        mockContext(prisma, { currentUser: admin }),
-      ),
-      code,
-    )
+    const context = mockContext(prisma, { cognitoAdmin, currentUser: admin })
+    return { prisma, cognitoAdmin, start: () => run(mutation, {}, { personId: 'p1' }, context) }
+  }
+
+  it('keeps the account, and changes it and Cognito in one transaction', async () => {
+    const { prisma, cognitoAdmin, start } = call(person({ user }))
+    await start()
+    expect(prisma.$transaction).toHaveBeenCalledOnce()
+    expect(prisma.user.update).toHaveBeenCalledWith({ where: { id: 'u1' }, data })
     expect(prisma.user.delete).not.toHaveBeenCalled()
+    expect(cognitoAdmin[cognitoAction]).toHaveBeenCalledWith('ana@example.com')
   })
+
+  it('fails when Cognito fails (the transaction rolls the account back)', async () => {
+    const { cognitoAdmin, start } = call(person({ user }))
+    cognitoAdmin[cognitoAction].mockRejectedValue(new Error('Cognito down'))
+    await expect(start()).rejects.toThrow('Cognito down')
+  })
+
+  it.each<Refused[number]>([['an unknown person', null, 'BAD_USER_INPUT'], ...refused])(
+    'refuses %s',
+    async (_name, found, code) => {
+      const { prisma, cognitoAdmin, start } = call(found)
+      await expectGraphQLError(start(), code)
+      expect(prisma.user.update).not.toHaveBeenCalled()
+      expect(cognitoAdmin[cognitoAction]).not.toHaveBeenCalled()
+    },
+  )
 })

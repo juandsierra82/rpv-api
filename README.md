@@ -66,14 +66,14 @@ cp .env.example .env  # then edit if your database settings differ
 | `DATABASE_URL` | `postgresql://rpv:rpv_local_dev@localhost:5434/rpv?schema=public` | Postgres connection string |
 | `PORT` | `4000` | HTTP port |
 | `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated browser origins allowed to call the API (the Vite dev server) |
-| `NODE_ENV` | `development` | `production` turns off introspection/Sandbox and hides internal error details. The server refuses to start in production until a real auth provider exists. |
+| `NODE_ENV` | `development` | `production` turns off introspection/Sandbox and hides internal error details. This is the environment check (`isProduction` in `src/config/env.ts`): the server refuses to start in production with mock sign-in or with a user pool or S3 bucket that isn't production's, and anywhere else with production's (`src/config/productionOnly.ts`). |
 | `MOCK_AUTH_SECRET` | (none, required) | Signs mock login tokens. At least 32 characters; generate with `openssl rand -base64 48` |
 | `MOCK_TOKEN_TTL_SECONDS` | `3600` | Mock token lifetime. Set it low (e.g. `30`) to test expired tokens |
 | `SIGN_IN_LINK_SECRET` | (none, required) | Signs sign-in link sessions (section 9). At least 32 characters; generate with `openssl rand -base64 48` |
 | `AUTH_PROVIDER` | `mock` | `mock`: `login(email)` without a password (local only). `cognito`: real sign-in, the API accepts Cognito access tokens (section 9) |
 | `API_URL` | `http://localhost:<PORT>` | This API's public address. Stored files (`/files/...`) are returned as full URLs on it (`Document.url`). Set it in production |
 | `FRONTEND_URL` | `http://localhost:5173` | The website's address; sign-in links open `<FRONTEND_URL>/sign-in-link#token=…` |
-| `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `COGNITO_DOMAIN` | (none) | Cognito settings, required with `AUTH_PROVIDER=cognito`. Not secrets. See [`AWS-Cognito-Management.md`](AWS-Cognito-Management.md) |
+| `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `COGNITO_DOMAIN` | (none) | Cognito settings, required with `AUTH_PROVIDER=cognito`. Locally: the `rpv-users-dev` pool, never production's (section 9). Not secrets. See [`AWS-Cognito-Management.md`](AWS-Cognito-Management.md) |
 | `AWS_PROFILE`, `AWS_REGION` | (none) | The AWS sign-in used by the `aws` CLI and, for S3 files and Cognito invites, by the API (section 5, "Signing in to AWS") |
 | `LOG_DB_QUERIES` | `true` | Log every SQL query Prisma runs (see section 5). `false` hides them |
 | `FILES_DIR` | `storage/files` | Folder served at `/files/...` (git-ignored). The seed copies document files here |
@@ -344,7 +344,7 @@ curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKE
 | Project | `projects(buildingId)`, `project(id, slug)`, `Building.projects` | `createProject`, `updateProject`, `deleteProject` |
 | Workflow | `workflow(id)`, `Project.workflows(filterByStatus)` | `createWorkflow`, `updateWorkflow`, `moveWorkflow`, `archiveWorkflow`, `unarchiveWorkflow`, `deleteWorkflow` |
 | Workflow step | `Workflow.steps` / `currentSteps`, `WorkflowStep.parents` / `children` / `waitingOn` | `createWorkflowStep`, `updateWorkflowStep`, `deleteWorkflowStep`, `setWorkflowStepLinks` |
-| Access (invites) | `Person.access` | `invitePerson`, `resendInvite`, `removeAccess` |
+| Access (invites) | `Person.access` | `invitePerson`, `resendInvite`, `removeAccess`, `restoreAccess` |
 | Announcement | `announcements`, `announcement(id)` | `createAnnouncement`, `updateAnnouncement`, `deleteAnnouncement` |
 | Document | `documents(namespacePrefix)`, `document(id)`, `documentFolders(namespacePrefix)`, `resourceDocuments(resourceType, resourceId, type)`, `Unit.documents`, `Person.documents` | `createDocumentUpload`, `createDocument`, `updateDocument`, `archiveDocument`, `unarchiveDocument`, `deleteDocument`, `addDocumentSection`, `updateDocumentSection`, `removeDocumentSection` |
 
@@ -489,7 +489,7 @@ Every table has a UUID `id`, `created_at` and `updated_at`. A resident's `isOwne
 - **`board`:** the current BOARD committee's seats on that day (an upcoming committee shows its starting members), as `BoardMember` entries flattened for display: `id`, `name`, `title` (the role name), `unit` (e.g. "203, 204"), `email`, `phone`, `photoUrl`, plus `personId`, `roleCode`, `unitNumbers`, `serviceStart`, `serviceEnd` and `person`. Ordered by role, then name.
 - **Membership isn't a seat:** `Person.isMember` is true when an active person owns a unit. `Person.committeeMemberships(current)` lists their seats.
 
-**Invites** (plan: [`intents/invites.md`](intents/invites.md)): `invitePerson(personId, isAdmin)` creates the person's account and has Cognito email them a temporary password (valid 7 days). `resendInvite` sends a new one; `removeAccess` deletes the account. `Person.access` (admins only) gives `status` (`NOT_INVITED`, `INVITED`, `EXPIRED`, `ACTIVE` once they've signed in), `isAdmin`, `invitedAt` and `inviteExpiresAt`. With mock sign-in nothing is emailed. Archived people can't sign in.
+**Invites** (plan: [`intents/invites.md`](intents/invites.md)): `invitePerson(personId, isAdmin)` creates the person's account and has Cognito email them a temporary password (valid 7 days). `resendInvite` sends a new one; `removeAccess` turns the sign-in off at once and keeps the account, its invite date and its notes, with `deactivatedAt` and `deactivatedBy`; `restoreAccess` undoes it. `Person.access` (admins only) gives `status` (`NOT_INVITED`, `INVITED`, `EXPIRED`, `ACTIVE` once they've signed in, `DEACTIVATED`), `isAdmin`, `invitedAt` and `inviteExpiresAt`. With mock sign-in nothing is emailed. Archived people can't sign in.
 
 ## 9. Authentication and permissions
 
@@ -497,6 +497,9 @@ The API takes Bearer tokens from one of two sign-in providers, chosen with `AUTH
 - **`mock`** (local development, the default): `login(email)` signs in any email in the `users` table, without a password. The token is a JWT signed with `MOCK_AUTH_SECRET` that expires after `MOCK_TOKEN_TTL_SECONDS`. The server refuses the mock in production.
 - **`cognito`** (real sign-in): people sign in on Cognito's own pages, with Google or email + password. The frontend sends Cognito's **access token**. Passwords never reach this API.
   - **Only invited emails:** the first time a Cognito identity is seen, the API asks Cognito for its verified email and links it to the `users` row with that email (`user_identities`). Emails that aren't in `users` get `UNAUTHENTICATED`.
+  - **Two user pools:** production uses `rpv-users`; local work uses `rpv-users-dev`, so local invites and access changes never touch real people. The server refuses to start with the wrong one (`src/config/productionOnly.ts`).
+    - The website's `.env.local` must use the same pool as the API.
+    - The dev pool has email + password sign-in only, no Google.
   - **Mock login off:** `login` is `FORBIDDEN` in this mode.
   - Plan and decisions: [`intents/authentication.md`](intents/authentication.md). AWS setup: [`AWS-Cognito-Management.md`](AWS-Cognito-Management.md).
 
@@ -608,7 +611,8 @@ yarn test:db      # the database's own rules, on a temporary Postgres
   - It needs the Postgres 16 programs (`initdb`, `postgres`): from `/usr/lib/postgresql/16/bin`, the folder in `PG_BIN`, or the `PATH`.
   - Set it up in a test with `testDatabase()` from [`src/test/db/database.ts`](src/test/db/database.ts). Add a case for every new trigger or check.
 - **Writing a test:** see the existing files, e.g. `src/graphql/resolvers/units.test.ts`. Call a resolver with `run(resolver, parent, args, mockContext(prisma))`, and check errors with `expectGraphQLError(promise, 'BAD_USER_INPUT')`.
-- **`yarn validate` also runs the tests.**
+- **`yarn deploy` runs both** and stops if a test fails, before it touches the server. `deploy/deploy-api.test.ts` fails if a check is removed from the script.
+- **`yarn validate` also runs the unit tests.**
 
 ## 12. Scripts
 

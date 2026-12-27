@@ -335,6 +335,8 @@ A sign-in account. A person can sign in only if their email has a row here.
 | `is_admin` | boolean | default false |
 | `person_id` | uuid? | unique: at most one account per person; `SetNull` |
 | `invite_sent_at` | timestamp? | when the last invite was sent; null if added by hand |
+| `deactivated_at` | timestamp? | when access was removed; the account is kept but can't sign in. Cleared when access is restored |
+| `deactivated_by_id` | uuid? | the admin (`users`) who removed it; `SetNull` |
 
 ### UserIdentity (`user_identities`)
 A Cognito login (Google or email and password) linked to a user on their first sign-in.

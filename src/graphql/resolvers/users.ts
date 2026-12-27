@@ -7,13 +7,13 @@ import { Prisma } from '../../generated/prisma/client.ts'
 import { conflict, notNull } from '../errors.ts'
 
 /** Deletes an account, or CONFLICT when it wrote notes: those need their author. */
-export async function deleteAccount(tx: Prisma.TransactionClient, id: string) {
+async function deleteAccount(tx: Prisma.TransactionClient, id: string) {
   try {
     return await tx.user.delete({ where: { id } })
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
       throw conflict(
-        'This account wrote notes, so it cannot be deleted. Delete its notes first, or make it a non-admin instead.',
+        'This account wrote notes, so it cannot be deleted. Delete its notes first, or remove its access instead.',
       )
     }
     throw error

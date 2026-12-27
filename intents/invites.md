@@ -32,7 +32,7 @@
    - with Google using that email, ignoring the password
 3. **Linking:** that first sign-in links their identity to the `users` row (`user_identities`). Their status becomes **ACTIVE**, and they see shared data plus their own units' private data.
 4. **Resend:** Cognito sends a new temporary password, valid 7 more days.
-5. **Remove access:** deletes the `users` row (and its linked identities) and the Cognito account. The person stays. They can be invited again later.
+5. **Remove access** (changed 2026-12-26, not deployed yet): turns off the sign-in at once, in the API and in Cognito. The `users` row, its invite date and its notes are kept, with when and by whom (`deactivated_at`, `deactivated_by_id`). **Restore access** undoes it.
 6. **Archiving a person also blocks their sign-in:** the API treats their account as not invited.
 
 ## Status of a person's access
@@ -42,6 +42,7 @@
 | `INVITED` | Account created; hasn't signed in yet; invite still valid (or added by hand without an invite). |
 | `EXPIRED` | Invited more than 7 days ago and never signed in. Resend it. |
 | `ACTIVE` | Has signed in at least once. |
+| `DEACTIVATED` | Access removed. The account is kept; restore it. |
 
 ## API contract
 ```graphql
@@ -50,6 +51,7 @@ enum AccessStatus {
   INVITED
   EXPIRED
   ACTIVE
+  DEACTIVATED
 }
 
 "A person's sign-in access. Admins only; null for everyone else."
@@ -62,6 +64,10 @@ type PersonAccess {
   invitedAt: DateTime
   "When the temporary password stops working (invitedAt + 7 days); null when not INVITED or EXPIRED."
   inviteExpiresAt: DateTime
+  "When access was removed; null unless DEACTIVATED."
+  deactivatedAt: DateTime
+  "The admin who removed it; null unless DEACTIVATED, or when that account was deleted."
+  deactivatedBy: User
 }
 
 type Person {
@@ -75,8 +81,10 @@ type Mutation {
   invitePerson(personId: ID!, isAdmin: Boolean = false): Person!
   "Admin only. Sends a new invitation email (new temporary password, 7 more days). Only while INVITED or EXPIRED."
   resendInvite(personId: ID!): Person!
-  "Admin only. Removes the person's account and sign-in. The person stays and can be invited again."
+  "Admin only. Turns off the person's sign-in. The account is kept."
   removeAccess(personId: ID!): Person!
+  "Admin only. Undoes removeAccess. Only while DEACTIVATED."
+  restoreAccess(personId: ID!): Person!
 }
 ```
 
@@ -89,17 +97,22 @@ type Mutation {
   - CONFLICT: the person has no account (`NOT_INVITED`, use `invitePerson`), or is `ACTIVE` (already signed in; they can use "Forgot password" on the sign-in page)
 - **`removeAccess`:**
   - BAD_USER_INPUT: an unknown person
-  - CONFLICT: the person has no account, or the account is the caller's own (you can't remove yourself)
+  - CONFLICT: the person has no account, the account is the caller's own (you can't remove yourself), or access was already removed
+- **`restoreAccess`:**
+  - BAD_USER_INPUT: an unknown or archived person
+  - CONFLICT: access hasn't been removed
+- **`invitePerson` and `resendInvite`** are a CONFLICT while `DEACTIVATED`: restore access instead
 - **Any of them:**
   - RATE_LIMITED when Cognito's daily email limit is reached ("Cognito's daily email limit is reached. Try again tomorrow.")
   - FORBIDDEN for non-admins
-- **All three return the `Person`,** so `access` can be re-read from the result.
+- **All four return the `Person`,** so `access` can be re-read from the result.
 
 ## AWS (API side)
 - **IAM (done 2026-12-21):** the API's AWS user `/rpv/rpv-api-files` has a second inline policy, `rpv-cognito-invites`, limited to user pool `us-east-1_TYl72zQgn`:
   - `cognito-idp:AdminCreateUser`, `AdminDeleteUser`, `AdminGetUser`
+  - **Before the next deploy:** add `cognito-idp:AdminDisableUser`, `AdminEnableUser` and `ListUsers`, or removing and restoring access fails in production. `AdminDeleteUser` is no longer used.
   - On the server, the API already has this user's keys for S3, so no new secret is needed.
-- **Locally:** the API uses the developer's SSO profile (`AWS_PROFILE=rpv`).
+- **Locally:** the API uses the developer's SSO profile (`AWS_PROFILE=rpv`) and a separate pool, `rpv-users-dev` (created 2026-12-26). The API refuses to start locally with the production pool.
 - **User pool (already set, checked 2026-12-21):** invites only, 7-day validity, the subject "Your Royal Palm Villas account", and Cognito's default email (50 a day).
   - `AdminCreateUserConfig.UnusedAccountValidityDays = 7`
   - invitation email subject and text:
@@ -108,8 +121,8 @@ type Mutation {
 
 ## API work (rpv-api)
 - **Database:** add `users.invite_sent_at` (nullable). It's folded into `0_init` with the reset that's already pending (`people-management.md`).
-- **`src/auth/cognitoAdmin.ts` (as built):** `invite(email)`, `resend(email)` and `remove(email)`, using `@aws-sdk/client-cognito-identity-provider` (new dependency).
-  - It treats "already exists" (invite) and "not found" (remove) as done.
+- **`src/auth/cognitoAdmin.ts` (as built):** `invite(email)`, `resend(email)`, `disable(email)` and `enable(email)`, using `@aws-sdk/client-cognito-identity-provider` (new dependency).
+  - It treats "already exists" (invite) as done. `disable` and `enable` look the accounts up by email, because Google accounts have their own username.
   - `resend` creates the Cognito account if it's missing.
   - Once the person has set their own password, Cognito can't resend; that becomes CONFLICT.
   - Cognito's `LimitExceededException` becomes RATE_LIMITED.
@@ -133,8 +146,9 @@ type Mutation {
     - an **Invite** button, which opens a small confirm dialog: "Send an invitation to ana@example.com?", with a "Make admin" checkbox (off by default)
     - with no email: the button is disabled, with the hint "Add an email to invite".
   - **`INVITED` / `EXPIRED`:** **Resend invite** and **Remove access**.
+  - **`DEACTIVATED`:** a "Deactivated" badge with the date, and **Restore access**. No invite or resend.
   - **`ACTIVE`:** **Remove access**. It's hidden on your own card; the API refuses it anyway.
-  - **Remove access** asks to confirm first: "Ana will no longer be able to sign in. You can invite her again later." Use the person's name, and no pronouns.
+  - **Remove access** asks to confirm first: "Ana will no longer be able to sign in. You can restore access later." Use the person's name, and no pronouns.
 - **After each action:**
   - show the result from the returned `Person` (the Apollo cache updates by id)
   - a short success message ("Invitation sent to ana@example.com")

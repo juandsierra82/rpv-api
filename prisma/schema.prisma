@@ -28,6 +28,12 @@ model User {
   /// When the last invitation email was sent (invitePerson / resendInvite). Null for accounts added
   /// by hand. With no sign-in yet, the invite expires 7 days after this.
   inviteSentAt      DateTime?          @map("invite_sent_at")
+  /// Set by removeAccess: the account is kept but can't sign in. restoreAccess clears both.
+  deactivatedAt     DateTime?          @map("deactivated_at")
+  /// The admin who removed the access; cleared if that user is deleted.
+  deactivatedById   String?            @map("deactivated_by_id") @db.Uuid
+  deactivatedBy     User?              @relation("Deactivations", fields: [deactivatedById], references: [id], onDelete: SetNull)
+  deactivated       User[]             @relation("Deactivations")
   signInLinks       SignInLink[]
   transactionGroups TransactionGroup[]
   identities        UserIdentity[]

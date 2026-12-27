@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { checkProductionOnly } from './productionOnly.ts'
 
 /**
  * Reads and checks environment variables once at startup.
@@ -97,3 +98,8 @@ export const env = {
 }
 
 export const isProduction = env.nodeEnv === 'production'
+
+checkProductionOnly(
+  { COGNITO_USER_POOL_ID: env.cognito.userPoolId, S3_BUCKET: env.s3Bucket },
+  isProduction,
+)

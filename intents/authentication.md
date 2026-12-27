@@ -26,7 +26,7 @@ The API had mock auth only: any email logged in as one built-in admin. Before re
 **Cognito in the API** (`src/auth/cognitoAuthService.ts`, chosen with `AUTH_PROVIDER=cognito`):
 - **Token check:** `aws-jwt-verify` checks the access token: signature, issuer (our pool), client id (`rpv-web`), `token_use=access` and expiry.
 - **First time a Cognito identity (`sub`) is seen:**
-  - the API asks Cognito's `/oauth2/userInfo` endpoint, using the same token, for the email and whether it's verified
+  - the API asks Cognito, using the same token, for the email and whether it's verified: the `/oauth2/userInfo` endpoint for Google sign-ins (`openid` scope), and `GetUser` for the website's email + password form, whose tokens `userInfo` refuses (fixed 2026-12-26, not deployed yet)
   - it requires a verified email and finds the matching `users` row
   - it stores the pair in `user_identities` (`sub` → `user_id`)
   - after that, one lookup by `sub`

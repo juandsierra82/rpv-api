@@ -20,6 +20,10 @@ ALTER TYPE "DocumentResourceType" ADD VALUE 'TRANSACTION';
 ALTER TABLE "units" ADD COLUMN     "charged_cents" INTEGER NOT NULL DEFAULT 0,
 ADD COLUMN     "paid_cents" INTEGER NOT NULL DEFAULT 0;
 
+-- AlterTable
+ALTER TABLE "users" ADD COLUMN     "deactivated_at" TIMESTAMP(3),
+ADD COLUMN     "deactivated_by_id" UUID;
+
 -- CreateTable
 CREATE TABLE "transaction_groups" (
     "id" UUID NOT NULL,
@@ -317,6 +321,9 @@ CREATE INDEX "vendor_assignments_project_id_workflow_id_idx" ON "vendor_assignme
 
 -- CreateIndex
 CREATE INDEX "vendor_assignments_workflow_id_step_id_idx" ON "vendor_assignments"("workflow_id", "step_id");
+
+-- AddForeignKey
+ALTER TABLE "users" ADD CONSTRAINT "users_deactivated_by_id_fkey" FOREIGN KEY ("deactivated_by_id") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "transaction_groups" ADD CONSTRAINT "transaction_groups_created_by_id_fkey" FOREIGN KEY ("created_by_id") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;

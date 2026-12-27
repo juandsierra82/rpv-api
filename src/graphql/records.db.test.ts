@@ -1,7 +1,9 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { adminContext, expectRefused, testDatabase } from '../test/db/database.ts'
 import { expectGraphQLError, run } from '../test/helpers.ts'
+import { findAuthUser } from '../auth/authService.ts'
 import { documentMutations } from './resolvers/documents.ts'
+import { accessFields, inviteMutations } from './resolvers/invites.ts'
 import { transactionMutations } from './resolvers/transactions.ts'
 import { userMutations } from './resolvers/users.ts'
 
@@ -194,5 +196,77 @@ describe('vendor credentials', () => {
       insert('vendor_credentials', { ...credential, coverage_cents: -1 }),
       'vendor_credentials_coverage_check',
     )
+  })
+})
+
+describe('access', () => {
+  /** An invited person who has signed in and written a note. */
+  async function member() {
+    const personId = await add.person()
+    const email = `${personId}@example.com`
+    const id = await insert('users', {
+      email,
+      person_id: personId,
+      invite_sent_at: '2027-01-02T15:00:00Z',
+    })
+    await db.prisma.userIdentity.create({ data: { userId: id, sub: personId } })
+    const project = await add.project(building)
+    await insert('notes', { notable_type: 'PROJECT', notable_id: project, user_id: id, body: 'Hi' })
+    return { personId, id, email }
+  }
+  const account = (id: string) =>
+    sql('SELECT invite_sent_at, deactivated_at, deactivated_by_id FROM users WHERE id = $1', [id])
+  const access = (id: string) => run(accessFields.access, { id }, {}, context)
+
+  it('removing it stops the sign-in and keeps the account; restoring it undoes that', async () => {
+    const { personId, id, email } = await member()
+    const before = await account(id)
+    expect(before).toMatchObject([{ deactivated_at: null, deactivated_by_id: null }])
+
+    await run(inviteMutations.removeAccess, {}, { personId }, context)
+    expect(await account(id)).toEqual([
+      {
+        invite_sent_at: before[0]?.invite_sent_at as unknown,
+        deactivated_at: expect.any(Date) as Date,
+        deactivated_by_id: admin,
+      },
+    ])
+    expect(await access(personId)).toMatchObject({
+      status: 'DEACTIVATED',
+      invitedAt: expect.any(Date) as Date,
+      deactivatedBy: { id: admin },
+    })
+    expect(await findAuthUser(db.prisma, { id })).toBeNull()
+    expect(await findAuthUser(db.prisma, { email })).toBeNull()
+    expect(await sql('SELECT 1 FROM notes WHERE user_id = $1', [id])).toHaveLength(1)
+    expect(await sql('SELECT 1 FROM user_identities WHERE user_id = $1', [id])).toHaveLength(1)
+
+    await run(inviteMutations.restoreAccess, {}, { personId }, context)
+    expect(await account(id)).toEqual(before)
+    expect(await access(personId)).toMatchObject({ status: 'ACTIVE', deactivatedAt: null })
+    expect(await findAuthUser(db.prisma, { id })).toMatchObject({ id })
+  })
+
+  it('stays as it was when Cognito fails', async () => {
+    const { personId, id } = await member()
+    const fail = () => Promise.reject(new Error('Cognito down'))
+    const failing = {
+      ...context,
+      cognitoAdmin: { invite: fail, resend: fail, disable: fail, enable: fail },
+    }
+    await expect(run(inviteMutations.removeAccess, {}, { personId }, failing)).rejects.toThrow(
+      'Cognito down',
+    )
+    expect(await account(id)).toMatchObject([{ deactivated_at: null, deactivated_by_id: null }])
+  })
+
+  it('stays removed when the admin who removed it is deleted', async () => {
+    const { personId, id } = await member()
+    const other = await add.user()
+    await run(inviteMutations.removeAccess, {}, { personId }, adminContext(db, other))
+    await sql('DELETE FROM users WHERE id = $1', [other])
+    expect(await account(id)).toMatchObject([
+      { deactivated_at: expect.any(Date) as Date, deactivated_by_id: null },
+    ])
   })
 })

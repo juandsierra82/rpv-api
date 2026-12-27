@@ -10,6 +10,8 @@
 | 2026-12-22 | `4e9505ee94ce` | `0_init` (edited) | database rebuilt and seeded; the current `0_init` |
 | not deployed yet | | + `20261227040000_projects_vendors_ledger` | [`projects.md`](projects.md), [`tags.md`](tags.md) |
 
+**Before the next API deploy (AWS, ask first):** add `cognito-idp:AdminDisableUser`, `cognito-idp:AdminEnableUser` and `cognito-idp:ListUsers` on the production pool to the `rpv-cognito-invites` policy of `/rpv/rpv-api-files` (see [`invites.md`](invites.md)).
+
 **Migrations follow deploys: one per deploy.**
 - All schema changes since the last row above go into **one** new migration, however many features they cover. A deploy without schema changes has none.
 - Until it's deployed, that migration is local only and is rewritten when the schema changes again.
@@ -177,7 +179,7 @@ Claude runs these with `--profile rpv`, each step approved:
 ### Ongoing deploys (deploy agent)
 - **Frontend only:** checks and build locally → upload the release → switch the symlink → check the live site.
 - **Backend only:**
-  1. Checks first: `yarn typecheck`, `yarn lint`, and at most one migration that isn't live yet (see "Live dates").
+  1. Checks first (`yarn deploy` runs them and stops if one fails): `yarn typecheck`, `yarn lint`, `yarn format:check`, `yarn test`, `yarn test:db`, and at most one migration that isn't live yet (see "Live dates").
   2. On the server: pull, build, `migrate deploy`, `up -d api`.
   3. Check the live site, then add the deploy to "Live dates" if it changed the database.
   4. Rolling back is redeploying the previous image tag.

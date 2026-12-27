@@ -1,24 +1,28 @@
 import {
   AdminCreateUserCommand,
-  AdminDeleteUserCommand,
+  AdminDisableUserCommand,
+  AdminEnableUserCommand,
   CognitoIdentityProviderClient,
   CognitoIdentityProviderServiceException,
+  ListUsersCommand,
 } from '@aws-sdk/client-cognito-identity-provider'
 import { conflict, rateLimited } from '../graphql/errors.ts'
 
 /**
- * Creates and removes Cognito sign-in accounts for invites. Cognito sends the invitation email
+ * Creates Cognito sign-in accounts for invites, and turns them off and on. Cognito sends the invitation email
  * (temporary password, valid for the pool's UnusedAccountValidityDays: 7) with the pool's own text.
  * Credentials come from the AWS SDK's default chain: AWS_PROFILE locally, the bucket user's
- * keys on the server (its policy allows these three actions on this pool only).
+ * keys on the server (its policy allows only the actions used here, on this pool only).
  */
 export interface CognitoAdmin {
   /** Creates the account and sends the invitation. An existing account is left as is. */
   invite: (email: string) => Promise<void>
   /** Sends a new temporary password. CONFLICT once the person has set their own password. */
   resend: (email: string) => Promise<void>
-  /** Deletes the account; a missing one is fine. */
-  remove: (email: string) => Promise<void>
+  /** Turns off every sign-in account with this email; none is fine. */
+  disable: (email: string) => Promise<void>
+  /** Undoes `disable`. */
+  enable: (email: string) => Promise<void>
 }
 
 const nameOf = (error: unknown) =>
@@ -54,6 +58,14 @@ export function createCognitoAdmin({
         MessageAction: resend ? 'RESEND' : undefined,
       }),
     )
+  // Google accounts have their own username (google_123…), so accounts are found by email.
+  const usernames = async (email: string) => {
+    const Filter = `email = "${email.replace(/["\\]/g, '\\$&')}"`
+    const { Users = [] } = await cognito.send(
+      new ListUsersCommand({ UserPoolId: userPoolId, Filter }),
+    )
+    return Users.flatMap(({ Username }) => (Username ? [Username] : []))
+  }
 
   return {
     async invite(email) {
@@ -80,11 +92,14 @@ export function createCognitoAdmin({
         translate(error)
       }
     },
-    async remove(email) {
-      try {
-        await cognito.send(new AdminDeleteUserCommand({ UserPoolId: userPoolId, Username: email }))
-      } catch (error) {
-        if (nameOf(error) !== 'UserNotFoundException') translate(error)
+    async disable(email) {
+      for (const Username of await usernames(email)) {
+        await cognito.send(new AdminDisableUserCommand({ UserPoolId: userPoolId, Username }))
+      }
+    },
+    async enable(email) {
+      for (const Username of await usernames(email)) {
+        await cognito.send(new AdminEnableUserCommand({ UserPoolId: userPoolId, Username }))
       }
     },
   }

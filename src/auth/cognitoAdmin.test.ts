@@ -1,6 +1,7 @@
 import {
   AdminCreateUserCommand,
-  AdminDeleteUserCommand,
+  AdminDisableUserCommand,
+  AdminEnableUserCommand,
   CognitoIdentityProviderClient,
   CognitoIdentityProviderServiceException,
 } from '@aws-sdk/client-cognito-identity-provider'
@@ -83,11 +84,28 @@ describe('cognito admin', () => {
     await expectGraphQLError(admin().resend('ana@example.com'), 'CONFLICT', /own password/)
   })
 
-  it('remove deletes the Cognito user; a missing one is fine', async () => {
-    send.mockResolvedValueOnce({}).mockRejectedValueOnce(cognitoError('UserNotFoundException'))
-    await admin().remove('ana@example.com')
-    expect(sent(0)).toBeInstanceOf(AdminDeleteUserCommand)
-    expect(sent(0).input).toEqual({ UserPoolId: 'pool-1', Username: 'ana@example.com' })
-    await expect(admin().remove('ana@example.com')).resolves.toBeUndefined()
+  it.each([
+    ['disable', AdminDisableUserCommand],
+    ['enable', AdminEnableUserCommand],
+  ] as const)(
+    '%s changes every account with the email, Google ones too',
+    async (action, Command) => {
+      send.mockResolvedValueOnce({ Users: [{ Username: 'sub-1' }, { Username: 'google_1' }] })
+      send.mockResolvedValue({})
+      await admin()[action]('ana@example.com')
+      expect(sent(0).input).toEqual({ UserPoolId: 'pool-1', Filter: 'email = "ana@example.com"' })
+      expect(sent(1)).toBeInstanceOf(Command)
+      expect(sent(1).input).toEqual({ UserPoolId: 'pool-1', Username: 'sub-1' })
+      expect(sent(2)).toBeInstanceOf(Command)
+      expect(sent(2).input).toEqual({ UserPoolId: 'pool-1', Username: 'google_1' })
+      expect(send).toHaveBeenCalledTimes(3)
+    },
+  )
+
+  it('disable is fine without an account, and quotes in the email stay inside the filter', async () => {
+    send.mockResolvedValue({ Users: [] })
+    await admin().disable('a"b@example.com')
+    expect(sent(0).input).toMatchObject({ Filter: 'email = "a\\"b@example.com"' })
+    expect(send).toHaveBeenCalledOnce()
   })
 })

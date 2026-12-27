@@ -18,6 +18,10 @@ What Cognito does here: it shows the sign-in page (email + password, and "Contin
 
 Everything is in **us-east-1 (N. Virginia)**.
 
+**Two user pools:**
+- `rpv-users`: production, real people. Its id is in `deploy/production.env.example`. **For the commands below on the live site's users, use that id, not the one in your `.env`.**
+- `rpv-users-dev`: local work. Your `.env` points here. Same settings, with domain `royalpalmvillas-dev`, app client `rpv-web-dev`, localhost URLs only and no Google sign-in.
+
 ---
 
 ## 1. One-time: AWS access for the CLI (IAM Identity Center)
@@ -325,6 +329,7 @@ aws cognito-idp list-identity-providers --profile rpv --region us-east-1 --user-
 |---|---|
 | IAM Identity Center user + `rpv` CLI profile (PowerUserAccess) | done |
 | User pool `rpv-users` (us-east-1, Essentials, invite-only) | done |
+| User pool `rpv-users-dev` for local work, with its own domain and app client | done (2026-12-26) |
 | Domain `royalpalmvillas` (managed login) + default style | done |
 | App client `rpv-web` (public, PKCE, localhost URLs) | done |
 | Google sign-in (Google Cloud client + Cognito provider, enabled on `rpv-web`) | done (2026-12-20) |

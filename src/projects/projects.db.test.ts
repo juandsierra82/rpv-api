@@ -31,6 +31,15 @@ async function workflow() {
   return { projectId, id: await addWorkflow(projectId, 'Work') }
 }
 
+/** Until another change is waiting for one that isn't saved yet. */
+const waitForLock = () =>
+  expect
+    .poll(() =>
+      sql(`SELECT 1 FROM pg_stat_activity
+        WHERE wait_event_type = 'Lock' AND datname = current_database()`),
+    )
+    .toHaveLength(1)
+
 /** Start → A and B, side by side. */
 async function branches() {
   const { id: workflowId, projectId } = await workflow()
@@ -111,6 +120,56 @@ describe('the line of workflows', () => {
     await expectRefused(setParent(id), 'workflows_parent_check')
   })
 
+  it('has no circles even when two changes, each fine alone, form one together', async () => {
+    const projectId = await project()
+    const ids: Record<string, string> = {}
+    let parent_id: string | null = null
+    for (const name of ['A', 'B', 'C', 'D', 'E']) {
+      parent_id = await addWorkflow(projectId, name, { parent_id })
+      ids[name] = parent_id
+    }
+    const reorder = `UPDATE workflows SET parent_id = new.parent_id
+      FROM unnest($1::uuid[], $2::uuid[]) AS new(id, parent_id) WHERE workflows.id = new.id`
+    const change = (parents: Record<string, string | null>) => [
+      Object.keys(parents).map((name) => ids[name]),
+      Object.values(parents).map((name) => (name ? ids[name] : null)),
+    ]
+    const first = await pool.connect()
+    try {
+      await first.query('BEGIN')
+      // A D E B C
+      await first.query(reorder, change({ D: 'A', B: 'E' }))
+      // C D A B E. With the first change, A and D would follow each other.
+      const second = sql(reorder, change({ C: null, A: 'D', E: 'B' })).then(
+        () => 'saved',
+        (error: unknown) => String(error),
+      )
+      await waitForLock()
+      await first.query('COMMIT')
+      expect(await second).toMatch(/cannot form a circle/)
+    } finally {
+      first.release()
+    }
+  })
+
+  // Postgres' own foreign key check also stops the circle above, so this tests the lock by itself.
+  it('locks the project during a change, so changes to one project take turns', async () => {
+    const { projectId, id } = await workflow()
+    const second = await addWorkflow(projectId, 'Second', { parent_id: id })
+    const lockProject = () =>
+      sql('SELECT 1 FROM projects WHERE id = $1 FOR NO KEY UPDATE NOWAIT', [projectId])
+    const change = await pool.connect()
+    try {
+      await change.query('BEGIN')
+      await change.query('UPDATE workflows SET parent_id = $2 WHERE id = $1', [second, id])
+      await expectRefused(lockProject(), /could not obtain lock/)
+      await change.query('COMMIT')
+      await lockProject()
+    } finally {
+      change.release()
+    }
+  })
+
   it('can be rearranged by the API, because it is checked when saved', async () => {
     const { projectId, id } = await workflow()
     const second = await addWorkflow(projectId, 'Second', { parent_id: id })
@@ -170,9 +229,7 @@ describe('the steps of a workflow', () => {
         () => 'saved',
         (error: unknown) => String(error),
       )
-      await expect
-        .poll(() => sql("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'"))
-        .toHaveLength(1)
+      await waitForLock()
       await first.query('COMMIT')
       expect(await second).toMatch(/cannot form a circle/)
     } finally {

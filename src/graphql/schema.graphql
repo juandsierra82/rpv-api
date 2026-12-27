@@ -60,6 +60,8 @@ enum AccessStatus {
   EXPIRED
   "Has signed in at least once."
   ACTIVE
+  "Access removed (removeAccess). The account is kept; restoreAccess turns it back on."
+  DEACTIVATED
 }
 
 enum ResidentType {
@@ -653,6 +655,10 @@ type PersonAccess {
   invitedAt: DateTime
   "When the temporary password stops working (invitedAt + 7 days); null unless INVITED or EXPIRED with an invite date."
   inviteExpiresAt: DateTime
+  "When access was removed; null unless DEACTIVATED."
+  deactivatedAt: DateTime
+  "The admin who removed it; null unless DEACTIVATED, or when that account was deleted."
+  deactivatedBy: User
 }
 
 """
@@ -1716,8 +1722,10 @@ type Mutation {
   invitePerson(personId: ID!, isAdmin: Boolean = false): Person!
   "Sends a new invitation email (new temporary password, 7 more days). CONFLICT unless INVITED or EXPIRED."
   resendInvite(personId: ID!): Person!
-  "Removes the person's account and sign-in; the person stays and can be invited again. CONFLICT without an account, for your own, or when the account wrote notes."
+  "Turns off the person's sign-in, at once. The account, its invite date and its notes are kept, with when and by whom. CONFLICT without an account, for your own, or when already removed."
   removeAccess(personId: ID!): Person!
+  "Undoes removeAccess: they can sign in as before. BAD_USER_INPUT for an archived person. CONFLICT unless DEACTIVATED."
+  restoreAccess(personId: ID!): Person!
 
   createAnnouncement(input: CreateAnnouncementInput!): Announcement!
   updateAnnouncement(id: ID!, input: UpdateAnnouncementInput!): Announcement!

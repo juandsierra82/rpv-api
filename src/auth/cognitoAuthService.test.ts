@@ -1,3 +1,8 @@
+import {
+  CognitoIdentityProviderClient,
+  GetUserCommand,
+  NotAuthorizedException,
+} from '@aws-sdk/client-cognito-identity-provider'
 import type { Request } from 'express'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PrismaClient } from '../generated/prisma/client.ts'
@@ -39,7 +44,7 @@ function setup() {
 
 beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock)
-  verify.mockResolvedValue({ sub: 'sub-1' })
+  verify.mockResolvedValue({ sub: 'sub-1', scope: 'openid profile email' })
 })
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -139,5 +144,57 @@ describe('cognito auth service', () => {
     userInfo({ email: 'stranger@gmail.com', email_verified: 'true' })
     await expect(service.authenticate(request('token'))).resolves.toBeNull()
     expect(prisma.userIdentity.upsert).not.toHaveBeenCalled()
+  })
+
+  describe("with a token from the website's password form", () => {
+    const send = vi.fn<(command: unknown) => Promise<unknown>>()
+    const attributes = (verified: string) => ({
+      UserAttributes: [
+        { Name: 'email', Value: 'Jane@Example.com' },
+        { Name: 'email_verified', Value: verified },
+      ],
+    })
+    function passwordSignIn() {
+      const { prisma, service } = setup()
+      verify.mockResolvedValue({ sub: 'sub-1', scope: 'aws.cognito.signin.user.admin' })
+      prisma.userIdentity.findUnique.mockResolvedValue(null)
+      prisma.user.findUnique.mockResolvedValue(row)
+      return { prisma, signIn: () => service.authenticate(request('token')) }
+    }
+    beforeEach(() => {
+      send.mockReset()
+      vi.spyOn(CognitoIdentityProviderClient.prototype, 'send').mockImplementation(send as never)
+    })
+
+    it('links the identity by the email from GetUser, which userInfo would refuse', async () => {
+      const { prisma, signIn } = passwordSignIn()
+      send.mockResolvedValue(attributes('true'))
+      await expect(signIn()).resolves.toEqual(row)
+      const command = send.mock.calls[0]?.[0] as GetUserCommand
+      expect(command).toBeInstanceOf(GetUserCommand)
+      expect(command.input).toEqual({ AccessToken: 'token' })
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(prisma.user.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { email: 'jane@example.com' } }),
+      )
+      expect(prisma.userIdentity.upsert).toHaveBeenCalledOnce()
+    })
+
+    it('rejects an unverified email or a revoked token, and stores nothing', async () => {
+      const { prisma, signIn } = passwordSignIn()
+      send.mockResolvedValueOnce(attributes('false'))
+      await expect(signIn()).resolves.toBeNull()
+      send.mockRejectedValueOnce(
+        new NotAuthorizedException({ message: 'Access Token has been revoked', $metadata: {} }),
+      )
+      await expect(signIn()).resolves.toBeNull()
+      expect(prisma.userIdentity.upsert).not.toHaveBeenCalled()
+    })
+
+    it('an AWS failure is an error, not a rejected sign-in', async () => {
+      const { signIn } = passwordSignIn()
+      send.mockRejectedValue(new Error('AWS down'))
+      await expect(signIn()).rejects.toThrow('AWS down')
+    })
   })
 })
