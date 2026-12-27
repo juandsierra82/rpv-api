@@ -75,7 +75,7 @@ Deployment (plan: `rpv-api/intents/deployment-plan.md`) is the one exception to 
 9. Keep `README.md` in sync when setup, scripts, endpoints, or the schema change.
 
 ## Tests
-- Do not write, update, or run tests (`yarn test`, `yarn validate`, Vitest) unless the user explicitly asks for it.
+- Do not write, update, or run tests (`yarn test`, `yarn test:db`, `yarn validate`, Vitest) unless the user explicitly asks for it.
 - If a change will likely break existing tests, mention it in the summary instead of fixing them.
 
 ## Dependencies & Safety

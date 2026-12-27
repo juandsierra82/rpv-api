@@ -557,6 +557,12 @@ describe('Transaction fields', () => {
     await expect(run(Transaction.balanceCents, transaction, {}, context)).resolves.toBeNull()
   })
 
+  it("documents come from the request's batch loader", async () => {
+    const documentsByResource = vi.fn().mockResolvedValue([])
+    await run(Transaction.documents, entry, {}, mockContext(mockPrisma(), { documentsByResource }))
+    expect(documentsByResource).toHaveBeenCalledWith('TRANSACTION', entry.id)
+  })
+
   it('appliedBy lists the payments that apply to this one, newest first', async () => {
     const prisma = mockPrisma()
     const appliedBy = mockRelation(prisma.transaction, 'appliedBy', [{ id: 't2' }])
@@ -585,6 +591,15 @@ describe('TransactionGroup fields', () => {
     await expect(run(TransactionGroup.reversedBy, group, {}, context)).resolves.toEqual({
       id: 'g2',
     })
+  })
+
+  it('transactions are in their own order, with the group', async () => {
+    const prisma = mockPrisma()
+    const load = mockRelation(prisma.transactionGroup, 'transactions', [{ id: 't1' }])
+    await expect(
+      run(TransactionGroup.transactions, group, {}, mockContext(prisma)),
+    ).resolves.toEqual([{ id: 't1' }])
+    expect(load).toHaveBeenCalledWith({ include: withGroup, orderBy: { sortOrder: 'asc' } })
   })
 
   it('chargedCents and paidCents add up its transactions by kind', async () => {

@@ -50,6 +50,15 @@ describe('Building fields', () => {
     })
   })
 
+  it("projects are the building's", async () => {
+    const prisma = mockPrisma()
+    await run(Building.projects, building, {}, mockContext(prisma))
+    expect(prisma.project.findMany).toHaveBeenCalledWith({
+      where: { buildingId: 'b1' },
+      orderBy: [{ projectedStartDate: 'desc' }, { name: 'asc' }],
+    })
+  })
+
   it('committees list newest first, optionally of one type', async () => {
     const prisma = mockPrisma()
     await run(Building.committees, building, { type: 'BOARD' }, mockContext(prisma))

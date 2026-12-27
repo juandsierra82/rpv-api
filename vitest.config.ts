@@ -1,11 +1,13 @@
-import { defineConfig } from 'vitest/config'
+import { configDefaults, defineConfig } from 'vitest/config'
 
 export default defineConfig({
   test: {
     include: ['src/**/*.test.ts'],
+    // Needs Postgres: `yarn test:db`.
+    exclude: [...configDefaults.exclude, 'src/**/*.db.test.ts'],
     restoreMocks: true,
-    // Vite resolves `graphql` to its development build; loading Apollo through Vite too keeps a
-    // single copy of graphql, so Apollo's `instanceof GraphQLError` checks work in tests.
-    server: { deps: { inline: ['@apollo/server'] } },
+    // Vite resolves `graphql` to its development build; loading what uses it through Vite too
+    // keeps a single copy, so checks like `instanceof GraphQLError` work in tests.
+    server: { deps: { inline: ['@apollo/server', '@as-integrations/express5', /@graphql-tools/] } },
   },
 })

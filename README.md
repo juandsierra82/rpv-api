@@ -596,11 +596,17 @@ The generated folders are git-ignored and are rebuilt on `yarn install`.
 ```bash
 yarn test         # run all tests once
 yarn test:watch   # re-run on file changes
+yarn test:db      # the database's own rules, on a temporary Postgres
 ```
 
 - **What:** [Vitest](https://vitest.dev) unit tests for every resolver, the Date/DateTime scalars, the error mapping, the balance calculation and the documents batch loader. They sit next to the code as `*.test.ts`.
 - **No database:** Prisma is replaced by a fake client (`mockPrisma()` in [`src/test/helpers.ts`](src/test/helpers.ts)). The tests check which queries a resolver makes, how it validates input, and which GraphQL error codes it returns.
-  - They don't cover real SQL, constraints or the generated `year` column. Those were checked manually against the database (see the plan's Verification section).
+  - They don't cover real SQL, constraints or triggers: `yarn test:db` does.
+- **`src/app.test.ts`** sends real requests to the app: sign-in, file access, rate limits, CORS and errors.
+- **`yarn test:db`** runs the `*.db.test.ts` files (about 5 seconds): stored totals, locked groups, the triggers and checks, and moving the old ledger over.
+  - It starts an empty Postgres in a temporary folder, applies every migration, gives each test file its own copy, and deletes it all at the end. It never uses `DATABASE_URL`.
+  - It needs the Postgres 16 programs (`initdb`, `postgres`): from `/usr/lib/postgresql/16/bin`, the folder in `PG_BIN`, or the `PATH`.
+  - Set it up in a test with `testDatabase()` from [`src/test/db/database.ts`](src/test/db/database.ts). Add a case for every new trigger or check.
 - **Writing a test:** see the existing files, e.g. `src/graphql/resolvers/units.test.ts`. Call a resolver with `run(resolver, parent, args, mockContext(prisma))`, and check errors with `expectGraphQLError(promise, 'BAD_USER_INPUT')`.
 - **`yarn validate` also runs the tests.**
 
@@ -617,6 +623,7 @@ yarn test:watch   # re-run on file changes
 | `yarn files:sync:prod` | The same, to the production bucket `royalpalmvillas-org` |
 | `yarn deploy` / `deploy:list` / `deploy:rollback` | Deploy the API to production, list releases, roll back ([`deploy/README.md`](deploy/README.md)) |
 | `yarn test` / `yarn test:watch` | Run the unit tests (section 11) |
+| `yarn test:db` | Run the database tests on a temporary Postgres (section 11) |
 | `yarn auth:token [--google]` | Sign in on Cognito and print an access token for curl (section 9) |
 | `yarn db:seed:local` / `yarn db:seed <file>` | Load seed data into an empty database (section 4) |
 | `yarn db:psql` | psql on `DATABASE_URL` |
@@ -634,7 +641,7 @@ prisma/
   migrations/            SQL migrations, applied by `yarn db:deploy` (section 10)
 prisma7.config.ts        Prisma CLI config (loads .env)
 codegen.ts               GraphQL Code Generator config
-vitest.config.ts         test runner config
+vitest.config.ts         test runner config (vitest.db.config.ts for the database tests)
 scripts/psql.ts          `yarn db:psql`
 scripts/aws-login.ts     `yarn aws:login`: AWS sign-in before `yarn dev` (section 5)
 scripts/seed.ts          `yarn db:seed` (section 4)

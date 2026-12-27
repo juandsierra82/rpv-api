@@ -469,6 +469,12 @@ describe('committee mutations', () => {
 })
 
 describe('Committee fields', () => {
+  it('building is the one it belongs to', async () => {
+    const prisma = mockPrisma()
+    await run(Committee.building, { id: 'c1', buildingId: 'b1' }, {}, mockContext(prisma))
+    expect(prisma.building.findUniqueOrThrow).toHaveBeenCalledWith({ where: { id: 'b1' } })
+  })
+
   it('isActive is true within the period', () => {
     expect(Committee.isActive).toBeTypeOf('function')
     const isActive = Committee.isActive as (committee: object) => boolean

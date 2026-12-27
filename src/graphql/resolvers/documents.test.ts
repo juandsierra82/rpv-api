@@ -211,6 +211,10 @@ describe('createDocument', () => {
     ['PERSON', 'person'],
     ['BUILDING', 'building'],
     ['COMMITTEE', 'committee'],
+    ['PROJECT', 'project'],
+    ['VENDOR', 'vendor'],
+    ['TRANSACTION_GROUP', 'transactionGroup'],
+    ['TRANSACTION', 'transaction'],
   ] as const)('checks that the %s exists', async (resourceType, model) => {
     const prisma = mockPrisma()
     prisma[model].findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'r1' })
@@ -218,7 +222,7 @@ describe('createDocument', () => {
     await expectGraphQLError(
       run(documentMutations.createDocument, {}, { input }, mockContext(prisma)),
       'BAD_USER_INPUT',
-      `No ${model} with id r1.`,
+      `No ${resourceType.toLowerCase().replace('_', ' ')} with id r1.`,
     )
     await run(documentMutations.createDocument, {}, { input }, mockContext(prisma))
     expect(prisma[model].findUnique).toHaveBeenCalledWith({

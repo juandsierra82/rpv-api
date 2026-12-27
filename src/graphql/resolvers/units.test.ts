@@ -292,6 +292,12 @@ describe('Unit fields', () => {
     expect(transactionsByTransactee).toHaveBeenCalledWith('UNIT', 'u1')
   })
 
+  it('building is the one it belongs to', async () => {
+    const prisma = mockPrisma()
+    await run(Unit.building, { ...unit, buildingId: 'b1' }, {}, mockContext(prisma))
+    expect(prisma.building.findUniqueOrThrow).toHaveBeenCalledWith({ where: { id: 'b1' } })
+  })
+
   it('balanceCents is the stored charges minus payments', async () => {
     const totals = { ...unit, chargedCents: 25000, paidCents: 10000 }
     await expect(run(Unit.balanceCents, totals, {}, mockContext(mockPrisma()))).resolves.toBe(15000)

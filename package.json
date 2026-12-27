@@ -23,6 +23,7 @@
     "files:sync:prod": "aws s3 sync storage/files/ s3://royalpalmvillas-org/files/ --profile rpv --exclude \".*\" --exclude \"avatars/*\"",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:db": "vitest run --config vitest.db.config.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

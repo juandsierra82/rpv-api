@@ -33,6 +33,16 @@ describe('Date scalar', () => {
 })
 
 describe('DateTime scalar', () => {
+  it('parses string literals and rejects other literal kinds', () => {
+    const value = '2026-12-19T15:04:05.000Z'
+    expect(DateTimeScalar.coerceInputLiteral?.({ kind: Kind.STRING, value })).toEqual(
+      new Date(value),
+    )
+    expect(() => DateTimeScalar.coerceInputLiteral?.({ kind: Kind.INT, value: '1' })).toThrow(
+      /ISO 8601/,
+    )
+  })
+
   it('parses ISO strings and outputs ISO strings', () => {
     const value = '2026-12-19T15:04:05.000Z'
     expect(DateTimeScalar.coerceInputValue(value)).toEqual(new Date(value))

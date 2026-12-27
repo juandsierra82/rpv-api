@@ -264,4 +264,4 @@ type Mutation {
 ## Later
 - **Visibility:** decide who can see what, and enforce it in the API. For now any signed-in user can read projects with their notes (and each note's author, email included), projects' transactions, funding, vendors (their notes too) and tag names. Only admins change them.
 - **Budgets** are handled separately. For now a project only sends what was charged, paid and is still owed.
-- The accountant export, the website, the real projects and vendors (only fake ones exist, in `seeds/sample-projects.json`), automated tests of the database rules, the deploy.
+- The accountant export, the website, the real projects and vendors (only fake ones exist, in `seeds/sample-projects.json`), the deploy.
