@@ -24,10 +24,11 @@ const unitCharge = {
   description: 'Maintenance',
 }
 const projectCharge = { ...unitCharge, transacteeType: 'PROJECT', transacteeId: 'pr1' }
-const withGroup = { group: true }
+const withGroup = { group: { include: { reversedBy: { select: { id: true } } } } }
 
 /** The full row saved for an input: everything not given is null. */
 const row = (input: object, sortOrder = 0) => ({
+  id: expect.any(String) as string,
   sortOrder,
   category: null,
   vendorId: null,
@@ -38,7 +39,6 @@ const row = (input: object, sortOrder = 0) => ({
   personId: null,
   paidBy: null,
   method: null,
-  appliesToId: null,
   ...input,
 })
 
@@ -49,7 +49,8 @@ function ledgerPrisma({ charges = [] }: { charges?: object[] } = {}) {
   prisma.project.findMany.mockResolvedValue([{ id: 'pr1' }])
   prisma.projectFunding.findMany.mockResolvedValue([{ projectId: 'pr1', fundingDirectiveId: 'f1' }])
   prisma.transaction.findMany.mockResolvedValue(charges)
-  prisma.transaction.count.mockResolvedValue(0)
+  prisma.paymentMatch.findMany.mockResolvedValue([])
+  prisma.paymentMatch.count.mockResolvedValue(0)
   return prisma
 }
 
@@ -69,7 +70,7 @@ const group = {
   sentToAccountantAt: null,
   reversesGroupId: null,
   reversedBy: null,
-  transactions: [{ id: 't1', ...row(projectCharge) }],
+  transactions: [{ ...row(projectCharge), id: 't1' }],
 }
 
 describe('transaction queries', () => {
@@ -173,8 +174,15 @@ describe('createTransactionGroup', () => {
 })
 
 describe('payments that apply to a charge', () => {
-  const payment = { ...projectCharge, kind: 'PAYMENT', appliesToId: 't0' }
-  const charge = { id: 't0', ...projectCharge, vendorId: 'v1', fundingDirectiveId: 'f1' }
+  const paid = { ...projectCharge, kind: 'PAYMENT' }
+  const payment = { ...paid, appliesToId: 't0' }
+  const charge = {
+    id: 't0',
+    ...projectCharge,
+    vendorId: 'v1',
+    fundingDirectiveId: 'f1',
+    coveringPayments: [] as object[],
+  }
   const savedRows = (prisma: MockPrisma) =>
     (
       prisma.transactionGroup.create.mock.calls[0]?.[0] as {
@@ -185,15 +193,32 @@ describe('payments that apply to a charge', () => {
   it("take the charge's vendor and directive", async () => {
     const prisma = ledgerPrisma({ charges: [charge] })
     await createGroup(prisma, [payment])
-    expect(savedRows(prisma)).toEqual([
-      row({ ...payment, vendorId: 'v1', fundingDirectiveId: 'f1' }),
-    ])
+    expect(savedRows(prisma)).toEqual([row({ ...paid, vendorId: 'v1', fundingDirectiveId: 'f1' })])
   })
 
   it('keep the vendor and directive they are given, even null', async () => {
     const prisma = ledgerPrisma({ charges: [charge] })
     await createGroup(prisma, [{ ...payment, vendorId: 'v2', fundingDirectiveId: null }])
-    expect(savedRows(prisma)).toEqual([row({ ...payment, vendorId: 'v2' })])
+    expect(savedRows(prisma)).toEqual([row({ ...paid, vendorId: 'v2' })])
+  })
+
+  it.each([
+    ['all of it', 25000, [], [25000]],
+    ['only what is still owed; the rest is credit', 25000, [{ amountCents: 20000 }], [5000]],
+    ['nothing on a paid charge', 25000, [{ amountCents: 25000 }], []],
+    ['two payments in turn', 15000, [], [15000, 10000]],
+  ])('cover %s', async (_case, amountCents, coveringPayments, covered) => {
+    const prisma = ledgerPrisma({ charges: [{ ...charge, coveringPayments }] })
+    const input = { ...payment, amountCents }
+    await createGroup(prisma, covered.length === 2 ? [input, input] : [input])
+    const ids = savedRows(prisma).map((saved) => (saved as { id: string }).id)
+    expect(prisma.paymentMatch.createMany).toHaveBeenCalledWith({
+      data: covered.map((cents, index) => ({
+        paymentId: ids[index],
+        chargeId: 't0',
+        amountCents: cents,
+      })),
+    })
   })
 
   it.each([
@@ -214,6 +239,119 @@ describe('payments that apply to a charge', () => {
     const prisma = ledgerPrisma({ charges })
     await expectGraphQLError(createGroup(prisma, [input]), 'BAD_USER_INPUT', message)
     expect(prisma.transactionGroup.create).not.toHaveBeenCalled()
+  })
+})
+
+describe('setPaymentMatches', () => {
+  const open = { reversedBy: null }
+  const payment = { id: 'p1', ...projectCharge, kind: 'PAYMENT', group: open }
+  const charge = { id: 'c1', ...projectCharge, group: open, coveringPayments: [] as object[] }
+  const setMatches = (prisma: MockPrisma, matches: object[]) =>
+    run(
+      transactionMutations.setPaymentMatches,
+      {},
+      { paymentId: 'p1', matches },
+      mockContext(prisma),
+    )
+  function matchDb(found: object | null, charges: object[]) {
+    const prisma = ledgerPrisma({ charges })
+    prisma.transaction.findUnique.mockResolvedValue(found)
+    return prisma
+  }
+
+  it('locks the ledger, then replaces what the payment covers', async () => {
+    const prisma = matchDb(payment, [charge, { ...charge, id: 'c2' }])
+    await setMatches(prisma, [
+      { chargeId: 'c1', amountCents: 15000 },
+      { chargeId: 'c2', amountCents: 10000 },
+    ])
+    expect(prisma.$executeRaw).toHaveBeenCalledOnce()
+    expect(prisma.paymentMatch.deleteMany).toHaveBeenCalledWith({ where: { paymentId: 'p1' } })
+    expect(prisma.paymentMatch.createMany).toHaveBeenCalledWith({
+      data: [
+        { paymentId: 'p1', chargeId: 'c1', amountCents: 15000 },
+        { paymentId: 'p1', chargeId: 'c2', amountCents: 10000 },
+      ],
+    })
+  })
+
+  const one = [{ chargeId: 'c1', amountCents: 25000 }]
+  it.each([
+    ['an unknown payment', null, [charge], one, 'NOT_FOUND', undefined],
+    ['a charge as the payment', charge, [charge], one, 'BAD_USER_INPUT', 'must be a payment'],
+    [
+      'a reversing payment',
+      { ...payment, amountCents: -1 },
+      [charge],
+      one,
+      'BAD_USER_INPUT',
+      'must be a payment',
+    ],
+    [
+      'a reversed payment',
+      { ...payment, group: { reversedBy: { id: 'g2' } } },
+      [charge],
+      one,
+      'CONFLICT',
+      'payment was reversed',
+    ],
+    [
+      'a reversed charge',
+      payment,
+      [{ ...charge, group: { reversedBy: { id: 'g2' } } }],
+      one,
+      'CONFLICT',
+      'charge was reversed',
+    ],
+    [
+      'an amount of 0',
+      payment,
+      [charge],
+      [{ chargeId: 'c1', amountCents: 0 }],
+      'BAD_USER_INPUT',
+      'greater than 0',
+    ],
+    [
+      'the same charge twice',
+      payment,
+      [charge],
+      [
+        { chargeId: 'c1', amountCents: 1 },
+        { chargeId: 'c1', amountCents: 2 },
+      ],
+      'BAD_USER_INPUT',
+      'once',
+    ],
+    [
+      'more than the payment',
+      payment,
+      [charge],
+      [{ chargeId: 'c1', amountCents: 25001 }],
+      'BAD_USER_INPUT',
+      'more than the payment',
+    ],
+    ['an unknown charge', payment, [], one, 'BAD_USER_INPUT', 'chargeId must be a charge'],
+    [
+      "another project's charge",
+      payment,
+      [{ ...charge, transacteeId: 'pr2' }],
+      one,
+      'BAD_USER_INPUT',
+      'chargeId must be a charge',
+    ],
+    [
+      'more than is still owed',
+      payment,
+      [{ ...charge, coveringPayments: [{ amountCents: 1 }] }],
+      one,
+      'BAD_USER_INPUT',
+      'more than is still owed',
+    ],
+  ])('refuses %s and changes nothing', async (_case, found, charges, matches, code, message) => {
+    const prisma = matchDb(found, charges)
+    await expectGraphQLError(setMatches(prisma, matches), code, message)
+    expect(prisma.paymentMatch.deleteMany).not.toHaveBeenCalled()
+    expect(prisma.paymentMatch.createMany).not.toHaveBeenCalled()
   })
 })
 
@@ -244,7 +382,7 @@ describe('updateTransactionGroup', () => {
     expect(prisma.transaction.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['t2'] } } })
     expect(prisma.transaction.update).toHaveBeenCalledExactlyOnceWith({
       where: { id: 't1' },
-      data: row(kept),
+      data: { ...row(kept), id: 't1' },
     })
     expect(prisma.transaction.createMany).toHaveBeenCalledWith({
       data: [{ ...row(unitCharge, 1), groupId: 'g1' }],
@@ -274,14 +412,22 @@ describe('updateTransactionGroup', () => {
 
   it.each([
     ['remove', [unitCharge], 'A charge that has payments cannot be removed.'],
-    ['move', [{ id: 't1', ...unitCharge }], 'A charge that has payments cannot change its kind'],
+    ['move', [{ id: 't1', ...unitCharge }], 'A matched charge or payment cannot change its kind'],
+    [
+      'lower below what was paid',
+      [{ id: 't1', ...projectCharge, amountCents: 8999 }],
+      'cannot be less than what is already matched',
+    ],
   ])('cannot %s a charge that has payments', async (_case, transactions, message) => {
     const prisma = ledgerPrisma()
     prisma.transactionGroup.findUnique.mockResolvedValue(group)
-    prisma.transaction.count.mockImplementation(
-      ({ where }: { where: { appliesToId: { in: string[] } } }) =>
-        Promise.resolve(where.appliesToId.in.includes('t1') ? 1 : 0),
+    prisma.paymentMatch.count.mockImplementation(
+      ({ where }: { where: { chargeId: { in: string[] } } }) =>
+        Promise.resolve(where.chargeId.in.includes('t1') ? 1 : 0),
     )
+    prisma.paymentMatch.findMany.mockResolvedValue([
+      { paymentId: 't9', chargeId: 't1', amountCents: 9000 },
+    ])
     await expectGraphQLError(update(prisma, { transactions }), 'CONFLICT', message)
     expect(prisma.transaction.deleteMany).not.toHaveBeenCalled()
     expect(prisma.transactionGroup.update).not.toHaveBeenCalled()
@@ -340,7 +486,7 @@ describe('deleteTransactionGroup', () => {
   ])('is a CONFLICT while %s', async (_case, state, payments, documents, message) => {
     const prisma = ledgerPrisma()
     prisma.transactionGroup.findUnique.mockResolvedValue({ ...group, ...state })
-    prisma.transaction.count.mockResolvedValue(payments)
+    prisma.paymentMatch.count.mockResolvedValue(payments)
     prisma.document.count.mockResolvedValue(documents)
     await expectGraphQLError(remove(prisma), 'CONFLICT', message)
     expect(prisma.transactionGroup.delete).not.toHaveBeenCalled()
@@ -416,13 +562,13 @@ describe('reverseTransactionGroup', () => {
 
   it('adds a group with the same transactions and negative amounts, even once sent', async () => {
     const prisma = mockPrisma()
-    const payment = { ...projectCharge, kind: 'PAYMENT', appliesToId: 't0', method: 'CHECK' }
+    const payment = { ...projectCharge, kind: 'PAYMENT', method: 'CHECK' }
     prisma.transactionGroup.findUnique.mockResolvedValue({
       ...group,
       sentToAccountantAt: date,
       transactions: [
-        { id: 't1', ...row(projectCharge) },
-        { id: 't2', ...row(payment, 1) },
+        { ...row(projectCharge), id: 't1' },
+        { ...row(payment, 1), id: 't2' },
       ],
     })
     await reverse(prisma)
@@ -435,11 +581,10 @@ describe('reverseTransactionGroup', () => {
         transactions: {
           createMany: {
             data: [
-              expect.objectContaining({ kind: 'CHARGE', amountCents: -25000, appliesToId: 't1' }),
+              expect.objectContaining({ kind: 'CHARGE', amountCents: -25000 }),
               expect.objectContaining({
                 kind: 'PAYMENT',
                 amountCents: -25000,
-                appliesToId: 't0',
                 method: 'CHECK',
               }),
             ],
@@ -461,7 +606,7 @@ describe('reverseTransactionGroup', () => {
 })
 
 describe('Transaction fields', () => {
-  const entry = { id: 't1', ...row(unitCharge), group: { ...group, year: 2027, reference: '1001' } }
+  const entry = { ...row(unitCharge), id: 't1', group: { ...group, year: 2027, reference: '1001' } }
 
   it('unit and project load only the one it belongs to', async () => {
     const prisma = mockPrisma()
@@ -494,15 +639,15 @@ describe('Transaction fields', () => {
     ).resolves.toBeNull()
   })
 
-  it('person, vendor, fundingDirective and appliesTo are null when not set', async () => {
+  it('person, vendor and fundingDirective are null when not set', async () => {
     const prisma = mockPrisma()
-    for (const field of ['person', 'vendor', 'fundingDirective', 'appliesTo'] as const) {
+    for (const field of ['person', 'vendor', 'fundingDirective'] as const) {
       await expect(run(Transaction[field], entry, {}, mockContext(prisma))).resolves.toBeNull()
     }
     expect(prisma.transaction.findUnique).not.toHaveBeenCalled()
   })
 
-  it('person, vendor, fundingDirective and appliesTo load the linked records when set', async () => {
+  it('person, vendor and fundingDirective load the linked records when set', async () => {
     const prisma = mockPrisma()
     const context = mockContext(prisma)
     const linked = {
@@ -510,51 +655,54 @@ describe('Transaction fields', () => {
       personId: 'p1',
       vendorId: 'v1',
       fundingDirectiveId: 'f1',
-      appliesToId: 't0',
     }
     await run(Transaction.person, linked, {}, context)
     await run(Transaction.vendor, linked, {}, context)
     await run(Transaction.fundingDirective, linked, {}, context)
-    await run(Transaction.appliesTo, linked, {}, context)
     expect(prisma.person.findUnique).toHaveBeenCalledWith({ where: { id: 'p1' } })
     expect(prisma.vendor.findUnique).toHaveBeenCalledWith({ where: { id: 'v1' } })
     expect(prisma.fundingDirective.findUnique).toHaveBeenCalledWith({ where: { id: 'f1' } })
-    expect(prisma.transaction.findUnique).toHaveBeenCalledWith({
-      where: { id: 't0' },
-      include: withGroup,
-    })
   })
 
-  it.each([
-    ['nothing yet', [], 0, 9000],
-    ['part', [{ kind: 'PAYMENT', amountCents: 4000 }], 4000, 5000],
-    ['all', [{ kind: 'PAYMENT', amountCents: 9000 }], 9000, 0],
-    [
-      'and the payment reversed',
-      [
-        { kind: 'PAYMENT', amountCents: 9000 },
-        { kind: 'PAYMENT', amountCents: -9000 },
-      ],
-      0,
-      9000,
-    ],
-    ['nothing, but cancelled', [{ kind: 'CHARGE', amountCents: -9000 }], 0, 0],
-  ])('a charge paid %s: paidCents and balanceCents', async (_case, applied, paid, balance) => {
+  const current = { reversesGroupId: null, reversedBy: null }
+  const reversed = { ...current, reversedBy: { id: 'g2' } }
+  const amounts = async (transaction: object, relation: string, matched: number[]) => {
     const prisma = mockPrisma()
-    mockRelation(prisma.transaction, 'appliedBy', applied)
-    const charge = { id: 't1', kind: 'CHARGE', amountCents: 9000, group: { reversesGroupId: null } }
+    mockRelation(
+      prisma.transaction,
+      relation,
+      matched.map((amountCents) => ({ amountCents })),
+    )
     const context = mockContext(prisma)
-    await expect(run(Transaction.paidCents, charge, {}, context)).resolves.toBe(paid)
-    await expect(run(Transaction.balanceCents, charge, {}, context)).resolves.toBe(balance)
+    return Promise.all(
+      (['paidCents', 'balanceCents', 'unmatchedCents'] as const).map((field) =>
+        run(Transaction[field], transaction, {}, context),
+      ),
+    )
+  }
+
+  it.each([
+    ['not paid', current, [], 0, 9000],
+    ['paid in part', current, [4000], 4000, 5000],
+    ['paid by two payments', current, [4000, 5000], 9000, 0],
+    ['reversed', reversed, [], 0, 0],
+  ])('a charge %s: paidCents and balanceCents', async (_case, group, matched, paid, balance) => {
+    const charge = { id: 't1', kind: 'CHARGE', amountCents: 9000, group }
+    expect(await amounts(charge, 'coveringPayments', matched)).toEqual([paid, balance, null])
   })
 
   it.each([
-    ['a payment', { kind: 'PAYMENT', group: { reversesGroupId: null } }],
-    ['a reversal', { kind: 'CHARGE', group: { reversesGroupId: 'g0' } }],
-  ])('%s has no paidCents or balanceCents', async (_case, transaction) => {
-    const context = mockContext(mockPrisma())
-    await expect(run(Transaction.paidCents, transaction, {}, context)).resolves.toBeNull()
-    await expect(run(Transaction.balanceCents, transaction, {}, context)).resolves.toBeNull()
+    ['not matched', current, [], 9000],
+    ['split over two charges', current, [4000, 3000], 2000],
+    ['reversed', reversed, [], 0],
+  ])('a payment %s: unmatchedCents', async (_case, group, matched, left) => {
+    const payment = { id: 't1', kind: 'PAYMENT', amountCents: 9000, group }
+    expect(await amounts(payment, 'coveredCharges', matched)).toEqual([null, null, left])
+  })
+
+  it.each(['CHARGE', 'PAYMENT'])('a reversing %s has none of them', async (kind) => {
+    const transaction = { kind, amountCents: -9000, group: { ...current, reversesGroupId: 'g0' } }
+    expect(await amounts(transaction, 'coveredCharges', [])).toEqual([null, null, null])
   })
 
   it("documents come from the request's batch loader", async () => {
@@ -563,15 +711,18 @@ describe('Transaction fields', () => {
     expect(documentsByResource).toHaveBeenCalledWith('TRANSACTION', entry.id)
   })
 
-  it('appliedBy lists the payments that apply to this one, newest first', async () => {
+  it.each([
+    ['PAYMENT', 'coveredCharges', 'charge'],
+    ['CHARGE', 'coveringPayments', 'payment'],
+  ])('matches of a %s come with both sides, oldest first', async (kind, relation, side) => {
     const prisma = mockPrisma()
-    const appliedBy = mockRelation(prisma.transaction, 'appliedBy', [{ id: 't2' }])
-    await expect(run(Transaction.appliedBy, entry, {}, mockContext(prisma))).resolves.toEqual([
-      { id: 't2' },
-    ])
-    expect(appliedBy).toHaveBeenCalledWith({
-      include: withGroup,
-      orderBy: [{ group: { date: 'desc' } }, { group: { number: 'desc' } }, { sortOrder: 'asc' }],
+    const load = mockRelation(prisma.transaction, relation, [{ id: 'm1' }])
+    await expect(
+      run(Transaction.matches, { ...entry, kind }, {}, mockContext(prisma)),
+    ).resolves.toEqual([{ id: 'm1' }])
+    expect(load).toHaveBeenCalledWith({
+      include: { payment: { include: withGroup }, charge: { include: withGroup } },
+      orderBy: [{ [side]: { group: { date: 'asc' } } }, { [side]: { group: { number: 'asc' } } }],
     })
   })
 })

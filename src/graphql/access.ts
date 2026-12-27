@@ -11,6 +11,8 @@ import { forbidden } from './errors.ts'
 export interface Access {
   /** True for admins and sign-in link guests. */
   readonly readsEverything: boolean
+  /** True for admin accounts only. Project notes and invoices are for them. */
+  readonly isAdmin: boolean
   /** Throws FORBIDDEN unless the caller reads everything. */
   requireAdmin: () => void
   /** Throws FORBIDDEN unless the caller is an admin account. */
@@ -36,6 +38,7 @@ export function createAccess(prisma: PrismaClient, user: AuthUser | null): Acces
 
   return {
     readsEverything,
+    isAdmin: user?.isAdmin === true,
     requireAdmin() {
       if (!readsEverything) throw forbidden('Only admins can see this.')
     },

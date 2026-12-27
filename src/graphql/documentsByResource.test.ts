@@ -11,7 +11,7 @@ describe('createDocumentsByResource', () => {
       { id: 'd2', resourceId: 'u2' },
       { id: 'd3', resourceId: 'u1' },
     ])
-    const load = createDocumentsByResource(prisma as unknown as PrismaClient)
+    const load = createDocumentsByResource(prisma as unknown as PrismaClient, { isAdmin: true })
 
     const [u1, u2, u3, again] = await Promise.all([
       load('UNIT', 'u1'),
@@ -37,15 +37,34 @@ describe('createDocumentsByResource', () => {
   it('keeps resource types in separate queries', async () => {
     const prisma = mockPrisma()
     prisma.document.findMany.mockResolvedValue([])
-    const load = createDocumentsByResource(prisma as unknown as PrismaClient)
+    const load = createDocumentsByResource(prisma as unknown as PrismaClient, { isAdmin: true })
     await Promise.all([load('UNIT', 'x'), load('PERSON', 'x')])
     expect(prisma.document.findMany).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves invoices out for anyone but an admin', async () => {
+    const prisma = mockPrisma()
+    prisma.document.findMany.mockResolvedValue([])
+    await createDocumentsByResource(prisma as unknown as PrismaClient, { isAdmin: false })(
+      'PROJECT',
+      'pr1',
+    )
+    expect(prisma.document.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          resourceType: 'PROJECT',
+          resourceId: { in: ['pr1'] },
+          deletedAt: null,
+          NOT: { type: 'INVOICE' },
+        },
+      }),
+    )
   })
 
   it('starts a new batch after the previous one ran', async () => {
     const prisma = mockPrisma()
     prisma.document.findMany.mockResolvedValue([])
-    const load = createDocumentsByResource(prisma as unknown as PrismaClient)
+    const load = createDocumentsByResource(prisma as unknown as PrismaClient, { isAdmin: true })
     await load('UNIT', 'u1')
     await load('UNIT', 'u2')
     expect(prisma.document.findMany).toHaveBeenCalledTimes(2)
@@ -54,7 +73,7 @@ describe('createDocumentsByResource', () => {
   it('rejects every request in a batch when the query fails', async () => {
     const prisma = mockPrisma()
     prisma.document.findMany.mockRejectedValue(new Error('database down'))
-    const load = createDocumentsByResource(prisma as unknown as PrismaClient)
+    const load = createDocumentsByResource(prisma as unknown as PrismaClient, { isAdmin: true })
     const results = await Promise.allSettled([load('UNIT', 'u1'), load('UNIT', 'u2')])
     expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected'])
   })

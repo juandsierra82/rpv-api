@@ -22,6 +22,7 @@ const config: CodegenConfig = {
           UnitOwner: '../../generated/prisma/client.ts#UnitOwner as UnitOwnerModel',
           UnitResident: '../../generated/prisma/client.ts#UnitResident as UnitResidentModel',
           Transaction: '../models.ts#TransactionParent',
+          PaymentMatch: '../models.ts#PaymentMatchParent',
           TransactionGroup:
             '../../generated/prisma/client.ts#TransactionGroup as TransactionGroupModel',
           FundingDirective:

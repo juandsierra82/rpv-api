@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AuthUser } from '../../auth/authService.ts'
 import {
   expectGraphQLError,
   mockContext,
@@ -314,19 +315,38 @@ describe('workflow mutations', () => {
   it('moveWorkflow closes the gap it leaves and opens one where it goes', async () => {
     const prisma = projectDb([w1, w2, w3])
     await mutate('moveWorkflow', { id: 'w2', parentId: null }, prisma)
-    expect(prisma.workflow.updateMany.mock.calls).toEqual([
-      [{ where: { projectId: 'pr1', parentId: 'w2' }, data: { parentId: 'w1' } }],
-      [
-        {
-          where: { projectId: 'pr1', parentId: null, id: { not: 'w2' } },
-          data: { parentId: 'w2' },
-        },
-      ],
+    expect(prisma.workflow.update.mock.calls).toEqual([
+      [{ where: { id: 'w3' }, data: { parentId: 'w1', parentRequired: true } }],
+      [{ where: { id: 'w2' }, data: { parentId: null } }],
     ])
-    expect(prisma.workflow.update).toHaveBeenCalledWith({
-      where: { id: 'w2' },
-      data: { parentId: null },
+    expect(prisma.workflow.updateMany).toHaveBeenCalledExactlyOnceWith({
+      where: { projectId: 'pr1', parentId: null, id: { not: 'w2' } },
+      data: { parentId: 'w2' },
     })
+  })
+
+  it.each([
+    ['optional', { ...w2, parentRequired: false }, w3, false],
+    ['required', w2, { ...w3, parentRequired: false }, false],
+    ['the first one', { ...w2, parentId: null, parentRequired: false }, w3, true],
+  ])(
+    'moveWorkflow leaves the next one required only if both links were: moving %s',
+    async (_case, moved, next, parentRequired) => {
+      const prisma = projectDb([{ ...w1, parentId: 'w3' }, moved, next])
+      await mutate('moveWorkflow', { id: 'w2', parentId: 'w3' }, prisma)
+      expect(prisma.workflow.update).toHaveBeenCalledWith({
+        where: { id: 'w3' },
+        data: { parentId: moved.parentId, parentRequired },
+      })
+    },
+  )
+
+  it('moveWorkflow needs to be told where to', async () => {
+    await expectGraphQLError(
+      mutate('moveWorkflow', { id: 'w2' }, projectDb([w1, w2])),
+      'BAD_USER_INPUT',
+      /Give the parentId/,
+    )
   })
 
   it('moveWorkflow does nothing where it already is, and cannot follow itself', async () => {
@@ -394,7 +414,10 @@ describe('workflow mutations', () => {
   ] as const)('%s is NOT_FOUND when missing', async (name) => {
     const prisma = projectDb([])
     prisma.workflow.findUnique.mockResolvedValue(null)
-    await expectGraphQLError(mutate(name, { id: 'x', input: {} }, prisma), 'NOT_FOUND')
+    await expectGraphQLError(
+      mutate(name, { id: 'x', parentId: null, input: {} }, prisma),
+      'NOT_FOUND',
+    )
   })
 })
 
@@ -621,13 +644,31 @@ describe('Project fields', () => {
       run(Project[field], project, args, context)
     await expect(read('transactions')).resolves.toEqual([t27, t26])
     await expect(read('transactions', { year: 2026 })).resolves.toEqual([t26])
-    await expect(read('notes')).resolves.toEqual([note])
+    await expect(read('notes')).resolves.toEqual([])
     await expect(read('documents', { filterByStatus: 'ACTIVE' })).resolves.toEqual([file])
     await expect(read('vendorAssignments', { current: true })).resolves.toEqual([running])
     await expect(read('vendorAssignments', { current: false })).resolves.toEqual([ended, running])
     expect(context.transactionsByTransactee).toHaveBeenCalledWith('PROJECT', 'pr1')
-    expect(context.notesByRecord).toHaveBeenCalledWith('PROJECT', 'pr1')
+    expect(context.notesByRecord).not.toHaveBeenCalled()
     expect(context.documentsByResource).toHaveBeenCalledWith('PROJECT', 'pr1')
+  })
+
+  it('notes are for admins: empty for everyone else, without a query', async () => {
+    const note = { id: 'n1' }
+    const user = { id: 'u1', name: 'Ana', email: 'ana@example.com', isAdmin: false, personId: 'p1' }
+    const read = (currentUser: AuthUser | null) => {
+      const notesByRecord = vi.fn().mockResolvedValue([note])
+      const context = mockContext(mockPrisma(), { notesByRecord, currentUser })
+      return { notesByRecord, notes: run(Project.notes, project, {}, context) }
+    }
+    for (const reader of [user, { ...user, readsEverything: true, signInLinkId: 'l1' }, null]) {
+      const { notesByRecord, notes } = read(reader)
+      await expect(notes).resolves.toEqual([])
+      expect(notesByRecord).not.toHaveBeenCalled()
+    }
+    const { notesByRecord, notes } = read({ ...user, isAdmin: true })
+    await expect(notes).resolves.toEqual([note])
+    expect(notesByRecord).toHaveBeenCalledWith('PROJECT', 'pr1')
   })
 
   it('fundingDirectives and tags unwrap their links', async () => {
@@ -768,19 +809,26 @@ describe('Project.currentWorkflow and currentSteps', () => {
       'construction',
       ['construction: permit', 'construction: order'],
     ],
+    [
+      'an archived workflow passes on what it requires',
+      { archived: ['construction'] },
+      'planning',
+      ['planning: inspect'],
+    ],
     ['all archived', { archived: ['planning', 'construction', 'closeout'] }, null, []],
   ])('%s', async (_name, setup, workflow, steps) => {
     expect(await current(roof(setup))).toMatchObject({ workflow, steps })
   })
 
-  it('a project without workflows, or with one without steps, has none', async () => {
+  it('a project without workflows has none', async () => {
     expect(await current([])).toMatchObject({ workflow: null, steps: [] })
-    expect(await current([makeWorkflow('w1')])).toMatchObject({ workflow: null, steps: [] })
   })
 
-  it('a workflow without steps does not hold back the next one', async () => {
+  it('a workflow without steps holds back the next one until it is completed', async () => {
     const next = makeWorkflow('w2', [makeStep('a')], { parentId: 'w1' })
-    expect(await current([makeWorkflow('w1'), next])).toMatchObject({
+    expect(await current([makeWorkflow('w1'), next])).toMatchObject({ workflow: 'w1', steps: [] })
+    const completed = makeWorkflow('w1', [], { actualEndDate: now })
+    expect(await current([completed, next])).toMatchObject({
       workflow: 'w2',
       steps: ['w2: a'],
     })
@@ -837,6 +885,23 @@ describe('Workflow and WorkflowStep fields', () => {
     await expect(
       run(WorkflowStep.vendorAssignments, stepOf('c'), { current: true }, context()),
     ).resolves.toEqual([assignments[2]])
+  })
+
+  it('a step is not ready while its workflow waits for another', async () => {
+    const isReady = async (workflow: object, before: object[]) => {
+      const prisma = mockPrisma()
+      const load = mockRelation(prisma.project, 'workflows', [...before, workflow])
+      const step = { ...makeStep('b'), workflow }
+      const ready = await run(WorkflowStep.isReady, step, {}, mockContext(prisma))
+      return { ready, queries: load.mock.calls.length }
+    }
+    const next = makeWorkflow('w2', [makeStep('b')], { parentId: 'w1' })
+    const pending = makeWorkflow('w1', [makeStep('a')])
+    const finished = makeWorkflow('w1', [makeStep('a', [], { actualEndDate: now })])
+    expect(await isReady(next, [pending])).toEqual({ ready: false, queries: 1 })
+    expect(await isReady(next, [finished])).toEqual({ ready: true, queries: 1 })
+    const optional = { ...next, parentRequired: false }
+    expect(await isReady(optional, [pending])).toEqual({ ready: true, queries: 0 })
   })
 
   it('a step knows its state, what it waits for, and its neighbors', async () => {

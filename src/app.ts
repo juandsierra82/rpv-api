@@ -11,9 +11,11 @@ import { fileAccess } from './fileAccess.ts'
 import type { FileStorage } from './fileStore.ts'
 import type { CognitoAdmin } from './auth/cognitoAdmin.ts'
 import {
+  costLimit,
   depthLimit,
   filesLimit,
   graphqlLimit,
+  MAX_QUERY_COST,
   MAX_QUERY_DEPTH,
   redeemSignInLinkLimit,
 } from './limits.ts'
@@ -71,7 +73,7 @@ export async function createApp({
     schema,
     introspection: !isProduction,
     formatError: createFormatError(isProduction),
-    validationRules: [depthLimit(MAX_QUERY_DEPTH)],
+    validationRules: [depthLimit(MAX_QUERY_DEPTH), costLimit(MAX_QUERY_COST)],
     // Lets in-flight requests finish when the server shuts down.
     plugins: [ApolloServerPluginDrainHttpServer({ httpServer }), loggingPlugin, authPlugin],
   })
@@ -104,22 +106,24 @@ export async function createApp({
     graphqlLimit,
     redeemSignInLinkLimit,
     expressMiddleware(apollo, {
-      context: ({ res }) =>
-        Promise.resolve({
+      context: ({ res }) => {
+        const access = createAccess(prisma, res.locals.currentUser)
+        return Promise.resolve({
           prisma,
           currentUser: res.locals.currentUser,
           authService,
           signInLinks,
-          access: createAccess(prisma, res.locals.currentUser),
+          access,
           requestLog: res.locals.requestLog,
           apiUrl,
           fileStorage,
           cognitoAdmin,
-          documentsByResource: createDocumentsByResource(prisma),
+          documentsByResource: createDocumentsByResource(prisma, access),
           assignmentsByProject: createAssignmentsByProject(prisma),
           transactionsByTransactee: createTransactionsByTransactee(prisma),
           notesByRecord: createNotesByRecord(prisma),
-        }),
+        })
+      },
     }),
   )
 

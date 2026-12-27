@@ -11,6 +11,9 @@ CREATE TYPE "ProjectStatus" AS ENUM ('PENDING', 'ACTIVE', 'COMPLETED', 'CLOSED',
 CREATE TYPE "VendorCredentialType" AS ENUM ('LICENSE', 'CERTIFICATION', 'INSURANCE', 'OTHER');
 
 -- AlterEnum
+ALTER TYPE "DocumentType" ADD VALUE 'INVOICE';
+
+-- AlterEnum
 ALTER TYPE "DocumentResourceType" ADD VALUE 'PROJECT';
 ALTER TYPE "DocumentResourceType" ADD VALUE 'VENDOR';
 ALTER TYPE "DocumentResourceType" ADD VALUE 'TRANSACTION_GROUP';
@@ -59,7 +62,6 @@ CREATE TABLE "transactions" (
     "person_id" UUID,
     "paid_by" TEXT,
     "method" "PaymentMethod",
-    "applies_to_id" UUID,
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMP(3) NOT NULL,
 
@@ -230,6 +232,18 @@ CREATE TABLE "vendor_assignments" (
     CONSTRAINT "vendor_assignments_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "payment_matches" (
+    "id" UUID NOT NULL,
+    "payment_id" UUID NOT NULL,
+    "charge_id" UUID NOT NULL,
+    "amount_cents" INTEGER NOT NULL,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "payment_matches_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "transaction_groups_number_key" ON "transaction_groups"("number");
 
@@ -246,6 +260,12 @@ CREATE INDEX "transaction_groups_year_idx" ON "transaction_groups"("year");
 CREATE INDEX "transaction_groups_created_by_id_idx" ON "transaction_groups"("created_by_id");
 
 -- CreateIndex
+CREATE INDEX "payment_matches_charge_id_idx" ON "payment_matches"("charge_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "payment_matches_payment_id_charge_id_key" ON "payment_matches"("payment_id", "charge_id");
+
+-- CreateIndex
 CREATE INDEX "transactions_transactee_type_transactee_id_idx" ON "transactions"("transactee_type", "transactee_id");
 
 -- CreateIndex
@@ -259,9 +279,6 @@ CREATE INDEX "transactions_funding_directive_id_idx" ON "transactions"("funding_
 
 -- CreateIndex
 CREATE INDEX "transactions_person_id_idx" ON "transactions"("person_id");
-
--- CreateIndex
-CREATE INDEX "transactions_applies_to_id_idx" ON "transactions"("applies_to_id");
 
 -- CreateIndex
 CREATE INDEX "project_funding_funding_directive_id_idx" ON "project_funding"("funding_directive_id");
@@ -344,7 +361,11 @@ ALTER TABLE "transactions" ADD CONSTRAINT "transactions_funding_directive_id_fke
 ALTER TABLE "transactions" ADD CONSTRAINT "transactions_person_id_fkey" FOREIGN KEY ("person_id") REFERENCES "people"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "transactions" ADD CONSTRAINT "transactions_applies_to_id_fkey" FOREIGN KEY ("applies_to_id") REFERENCES "transactions"("id") ON DELETE NO ACTION ON UPDATE CASCADE;
+ALTER TABLE "payment_matches" ADD CONSTRAINT "payment_matches_payment_id_fkey" FOREIGN KEY ("payment_id") REFERENCES "transactions"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- Checked at commit, so a group can be deleted with a charge and the payment matched to it.
+-- AddForeignKey
+ALTER TABLE "payment_matches" ADD CONSTRAINT "payment_matches_charge_id_fkey" FOREIGN KEY ("charge_id") REFERENCES "transactions"("id") ON DELETE NO ACTION ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED;
 
 -- AddForeignKey
 ALTER TABLE "project_funding" ADD CONSTRAINT "project_funding_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "projects"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -725,7 +746,6 @@ END $$;
 CREATE FUNCTION transactions_check() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   is_reversal boolean;
-  target transactions%ROWTYPE;
 BEGIN
   IF TG_OP = 'UPDATE' AND NEW.person_id IS NULL
     AND (to_jsonb(NEW) - '{person_id,updated_at}'::text[]) = (to_jsonb(OLD) - '{person_id,updated_at}'::text[])
@@ -754,22 +774,13 @@ BEGIN
       USING ERRCODE = 'foreign_key_violation';
   END IF;
 
-  IF NEW.applies_to_id IS NOT NULL THEN
-    SELECT * INTO target FROM transactions WHERE id = NEW.applies_to_id FOR SHARE;
-    IF NOT FOUND OR target.kind <> 'CHARGE' OR target.amount_cents < 0
-      OR (target.transactee_type, target.transactee_id) <> (NEW.transactee_type, NEW.transactee_id)
-      OR (NEW.kind = 'CHARGE' AND NEW.amount_cents > 0)
-    THEN
-      RAISE EXCEPTION 'A payment can only apply to a charge of the same unit or project.'
-        USING ERRCODE = 'check_violation';
-    END IF;
-  END IF;
-
   IF TG_OP = 'UPDATE'
-    AND (NEW.kind, NEW.transactee_type, NEW.transactee_id) <> (OLD.kind, OLD.transactee_type, OLD.transactee_id)
-    AND EXISTS (SELECT 1 FROM transactions WHERE applies_to_id = OLD.id)
+    AND EXISTS (SELECT 1 FROM payment_matches WHERE OLD.id IN (payment_id, charge_id))
+    AND ((NEW.kind, NEW.transactee_type, NEW.transactee_id) <> (OLD.kind, OLD.transactee_type, OLD.transactee_id)
+      OR NEW.amount_cents < (SELECT sum(amount_cents) FROM payment_matches WHERE OLD.id IN (payment_id, charge_id)))
   THEN
-    RAISE EXCEPTION 'A charge with payments cannot become something else.' USING ERRCODE = 'check_violation';
+    RAISE EXCEPTION 'A matched charge or payment cannot become something else, or less than what is matched.'
+      USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
 END $$;
@@ -777,6 +788,63 @@ END $$;
 CREATE TRIGGER transactions_check
   BEFORE INSERT OR UPDATE OR DELETE ON transactions
   FOR EACH ROW EXECUTE FUNCTION transactions_check();
+
+-- Which charge a payment covers, and how much of it. Kept apart from the transactions so it can still
+-- change once their groups were sent to the accountant. What isn't matched is credit.
+ALTER TABLE payment_matches ADD CONSTRAINT payment_matches_amount_check
+  CHECK (amount_cents > 0);
+
+CREATE FUNCTION payment_matches_check() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  payment transactions%ROWTYPE;
+  charge transactions%ROWTYPE;
+BEGIN
+  -- Locked so neither group is reversed, and neither side matched twice, at the same moment.
+  PERFORM 1 FROM transaction_groups WHERE id IN (
+    SELECT group_id FROM transactions WHERE id IN (NEW.payment_id, NEW.charge_id)
+  ) ORDER BY id FOR SHARE;
+  PERFORM 1 FROM transactions WHERE id IN (NEW.payment_id, NEW.charge_id) ORDER BY id FOR NO KEY UPDATE;
+  SELECT * INTO payment FROM transactions WHERE id = NEW.payment_id;
+  SELECT * INTO charge FROM transactions WHERE id = NEW.charge_id;
+  IF payment.id IS NULL OR charge.id IS NULL THEN RETURN NEW; END IF; -- The foreign keys refuse it.
+
+  IF payment.kind <> 'PAYMENT' OR charge.kind <> 'CHARGE' OR payment.amount_cents < 0 OR charge.amount_cents < 0
+    OR (payment.transactee_type, payment.transactee_id) <> (charge.transactee_type, charge.transactee_id)
+    OR EXISTS (SELECT 1 FROM transaction_groups WHERE reverses_group_id IN (payment.group_id, charge.group_id))
+  THEN
+    RAISE EXCEPTION 'A payment can only be matched to a charge of the same unit or project, and neither can be reversed.'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.amount_cents + (
+    SELECT COALESCE(sum(amount_cents), 0) FROM payment_matches WHERE payment_id = NEW.payment_id AND id <> NEW.id
+  ) > payment.amount_cents THEN
+    RAISE EXCEPTION 'A payment cannot be matched for more than its amount.' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.amount_cents + (
+    SELECT COALESCE(sum(amount_cents), 0) FROM payment_matches WHERE charge_id = NEW.charge_id AND id <> NEW.id
+  ) > charge.amount_cents THEN
+    RAISE EXCEPTION 'A charge cannot be matched for more than its amount.' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER payment_matches_check
+  BEFORE INSERT OR UPDATE ON payment_matches
+  FOR EACH ROW EXECUTE FUNCTION payment_matches_check();
+
+-- A reversed charge no longer needs paying and a reversed payment pays nothing, so their matches go.
+CREATE FUNCTION transaction_groups_unmatch_reversed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1 FROM transaction_groups WHERE id = NEW.reverses_group_id FOR UPDATE;
+  DELETE FROM payment_matches m USING transactions t
+    WHERE t.group_id = NEW.reverses_group_id AND t.id IN (m.payment_id, m.charge_id);
+  RETURN NULL;
+END $$;
+
+CREATE TRIGGER transaction_groups_unmatch_reversed
+  AFTER INSERT ON transaction_groups
+  FOR EACH ROW WHEN (NEW.reverses_group_id IS NOT NULL)
+  EXECUTE FUNCTION transaction_groups_unmatch_reversed();
 
 -- Stored totals: adds one transaction (sign 1) or takes it back (sign -1).
 CREATE FUNCTION add_to_totals(entry transactions, sign integer) RETURNS void LANGUAGE plpgsql AS $$
@@ -834,13 +902,22 @@ CREATE TRIGGER projects_with_transactions BEFORE DELETE OR UPDATE OF id ON proje
 
 -- ---------------------------------------------------------------------------------------------
 -- Move the old ledger over: each entry gets its own group (with the same id), and the triggers
--- above fill in the units' totals. A charge without a description gets "Charge". Charges first, so payments find the charge they apply to.
+-- above fill in the units' totals. A charge without a description gets "Charge".
 INSERT INTO transaction_groups (id, date, description, reference, created_at, updated_at)
   SELECT id, date, COALESCE(NULLIF(trim(description), ''), initcap(kind::text)), reference, created_at, updated_at
   FROM unit_transactions ORDER BY date, created_at;
 INSERT INTO transactions (id, group_id, transactee_type, transactee_id, kind, category, amount_cents,
-    due_date, description, notes, person_id, paid_by, method, applies_to_id, created_at, updated_at)
+    due_date, description, notes, person_id, paid_by, method, created_at, updated_at)
   SELECT id, id, 'UNIT', unit_id, kind, category, amount_cents, due_date,
-    CASE WHEN kind = 'CHARGE' THEN COALESCE(NULLIF(trim(description), ''), 'Charge') ELSE description END, notes, person_id, paid_by, method, applies_to_id, created_at, updated_at
+    CASE WHEN kind = 'CHARGE' THEN COALESCE(NULLIF(trim(description), ''), 'Charge') ELSE description END, notes, person_id, paid_by, method, created_at, updated_at
   FROM unit_transactions ORDER BY kind, date, created_at;
+-- Each payment is matched to its charge, up to what was still owed on it.
+INSERT INTO payment_matches (id, payment_id, charge_id, amount_cents, created_at, updated_at)
+  SELECT gen_random_uuid(), id, applies_to_id, LEAST(amount_cents, owed), created_at, updated_at
+  FROM (
+    SELECT p.*, c.amount_cents - COALESCE(sum(p.amount_cents) OVER (
+      PARTITION BY c.id ORDER BY p.date, p.created_at, p.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS owed
+    FROM unit_transactions p JOIN unit_transactions c ON c.id = p.applies_to_id AND c.kind = 'CHARGE'
+    WHERE p.kind = 'PAYMENT'
+  ) payments WHERE owed > 0;
 DROP TABLE unit_transactions;

@@ -12,8 +12,10 @@ export type TransactionsByTransactee = (
   id: string,
 ) => Promise<TransactionParent[]>
 
-/** A transaction's number, date and reference are on its group, so it's always loaded with it. */
-export const transactionInclude = { group: true } as const satisfies Prisma.TransactionInclude
+/** A transaction's number, date and reference are on its group, so it's always loaded with it, and whether it was reversed. */
+export const transactionInclude = {
+  group: { include: { reversedBy: { select: { id: true } } } },
+} as const satisfies Prisma.TransactionInclude
 
 /** The filters every `transactions` field has, for lists that are already loaded. */
 export const matchesFilters = (

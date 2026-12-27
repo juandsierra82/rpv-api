@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Prisma, Transaction } from '../generated/prisma/client.ts'
 import { badUserInput, conflict } from '../graphql/errors.ts'
 import type { TransactionInput } from '../graphql/generated/resolvers-types.ts'
@@ -10,22 +11,23 @@ type Tx = Prisma.TransactionClient
  */
 export const lockLedger = (tx: Tx) => tx.$executeRaw`SELECT pg_advisory_xact_lock(7180001)`
 
-const isSameTransactee = (
+export const isSameTransactee = (
   a: Pick<Transaction, 'transacteeType' | 'transacteeId'>,
   b: Pick<Transaction, 'transacteeType' | 'transacteeId'>,
 ) => a.transacteeType === b.transacteeType && a.transacteeId === b.transacteeId
 
-/** CONFLICT when a transaction outside `ids` applies to one of them, e.g. another check's payment. */
+/** CONFLICT when a payment outside `ids` covers one of them, e.g. another check's. */
 export async function assertNoPayments(tx: Tx, ids: string[], message: string) {
-  const payments = await tx.transaction.count({
-    where: { appliesToId: { in: ids }, id: { notIn: ids } },
+  const payments = await tx.paymentMatch.count({
+    where: { chargeId: { in: ids }, paymentId: { notIn: ids } },
   })
   if (payments > 0) throw conflict(message)
 }
 
 /**
  * Checks a group's transactions and turns them into rows, in order. `current` are the ones the group
- * has now. The same few queries however many transactions there are.
+ * has now. The same few queries however many transactions there are. `rematched` are the kept ones
+ * whose matches the input replaces, and `payments` the ones to match to a charge once saved.
  */
 export async function checkTransactions(
   tx: Tx,
@@ -45,15 +47,31 @@ export async function checkTransactions(
     removedIds,
     'A charge that has payments cannot be removed. Remove its payments first.',
   )
-  const changedIds = inputs.flatMap((input) => {
-    const before = input.id ? currentById.get(input.id) : undefined
-    return before && (before.kind !== input.kind || !isSameTransactee(before, input))
-      ? [before.id]
-      : []
+  const rematchedIds = inputs.flatMap(({ id, appliesToId }) =>
+    id && appliesToId !== undefined ? [id] : [],
+  )
+  const matches = await tx.paymentMatch.findMany({
+    where: {
+      paymentId: { notIn: rematchedIds },
+      OR: [{ paymentId: { in: keptIds } }, { chargeId: { in: keptIds } }],
+    },
   })
-  const paidChanged = await tx.transaction.count({ where: { appliesToId: { in: changedIds } } })
-  if (paidChanged > 0) {
-    throw conflict('A charge that has payments cannot change its kind, unit or project.')
+  const changedIds: string[] = []
+  for (const input of inputs) {
+    const before = input.id ? currentById.get(input.id) : undefined
+    if (!before) continue
+    const matched = matches
+      .filter(({ paymentId, chargeId }) => paymentId === before.id || chargeId === before.id)
+      .reduce((total, { amountCents }) => total + amountCents, 0)
+    if (before.kind !== input.kind || !isSameTransactee(before, input)) {
+      if (matched > 0) {
+        throw conflict('A matched charge or payment cannot change its kind, unit or project.')
+      }
+      changedIds.push(before.id)
+    }
+    if (input.amountCents > 0 && input.amountCents < matched) {
+      throw conflict('The amount cannot be less than what is already matched.')
+    }
   }
 
   const idsOf = (type: TransactionInput['transacteeType']) =>
@@ -67,7 +85,12 @@ export async function checkTransactions(
     tx.unit.findMany({ where: { id: { in: idsOf('UNIT') } }, select: { id: true } }),
     tx.project.findMany({ where: { id: { in: projectIds } }, select: { id: true } }),
     tx.transaction.findMany({
-      where: { id: { in: chargeIds }, kind: 'CHARGE', amountCents: { gt: 0 } },
+      where: {
+        id: { in: chargeIds },
+        kind: 'CHARGE',
+        amountCents: { gt: 0 },
+        group: { reversedBy: null },
+      },
     }),
     tx.projectFunding.findMany({ where: { projectId: { in: projectIds } } }),
   ])
@@ -91,7 +114,9 @@ export async function checkTransactions(
     if (appliesToId) {
       if (kind !== 'PAYMENT') throw badUserInput('Only a payment can apply to a charge.')
       if (!charge || !isSameTransactee(charge, input)) {
-        throw badUserInput('appliesToId must be a saved charge of the same unit or project.')
+        throw badUserInput(
+          'appliesToId must be a saved charge of the same unit or project, not a reversed one.',
+        )
       }
     }
 
@@ -111,8 +136,9 @@ export async function checkTransactions(
     }
 
     return {
-      id: input.id ?? undefined,
+      isNew: !input.id,
       data: {
+        id: input.id ?? randomUUID(),
         sortOrder,
         transacteeType,
         transacteeId,
@@ -127,9 +153,12 @@ export async function checkTransactions(
         personId: input.personId ?? null,
         paidBy: input.paidBy ?? null,
         method: input.method ?? null,
-        appliesToId: appliesToId ?? null,
       },
     }
   })
-  return { rows, removedIds }
+  const payments = rows.flatMap(({ data: { id, amountCents } }, index) => {
+    const chargeId = inputs[index]?.appliesToId
+    return chargeId ? [{ id, amountCents, chargeId }] : []
+  })
+  return { rows, removedIds, rematchedIds, payments }
 }

@@ -1,10 +1,15 @@
 import type { Request, RequestHandler } from 'express'
 import { rateLimit } from 'express-rate-limit'
 import {
+  getNamedType,
+  getNullableType,
   GraphQLError,
+  isListType,
+  isObjectType,
   Kind,
   type ASTVisitor,
-  type FragmentDefinitionNode,
+  type FieldNode,
+  type GraphQLNamedType,
   type SelectionSetNode,
   type ValidationContext,
 } from 'graphql'
@@ -68,56 +73,112 @@ export const redeemSignInLinkLimit: RequestHandler = (req, res, next) => {
 /** The deepest query allowed. The website's deepest query is well under this. */
 export const MAX_QUERY_DEPTH = 10
 
-/** GraphQL validation rule: rejects queries nested deeper than `maxDepth` fields. */
-export function depthLimit(maxDepth: number) {
+/** The biggest query allowed, in values it could return as estimated by costLimit. The website's is 40,000. */
+export const MAX_QUERY_COST = 100_000
+
+/** Records a list is assumed to have: the real number isn't known before the query runs. */
+const LIST_SIZE = 10
+
+/** For a list that has the same list again inside it, e.g. the steps of a step's workflow: a circle, which grows fast. */
+const REPEATED_LIST_SIZE = 100
+
+interface Measured {
+  size: number
+  /** The list fields in it, e.g. "Workflow.steps". */
+  lists: Set<string>
+}
+
+/**
+ * A rule that measures each operation and refuses it above `max`. `fieldSize` gives a field's size
+ * from what is selected in it, and `join` adds up fields side by side. Each fragment is measured
+ * once however often it's used, so checking a query always stays cheap.
+ */
+function sizeLimit(
+  max: number,
+  message: string,
+  join: (a: number, b: number) => number,
+  fieldSize: (inside: number, isObject: boolean, listSize: number) => number,
+) {
   return (context: ValidationContext): ASTVisitor => {
-    const fragments = new Map<string, FragmentDefinitionNode>()
-    for (const definition of context.getDocument().definitions) {
-      if (definition.kind === Kind.FRAGMENT_DEFINITION) {
-        fragments.set(definition.name.value, definition)
-      }
+    const schema = context.getSchema()
+    const fragments = new Map<string, Measured>()
+
+    const measureFragment = (name: string): Measured => {
+      const known = fragments.get(name)
+      if (known) return known
+      const nothing = { size: 0, lists: new Set<string>() }
+      // A fragment inside itself is refused by GraphQL's own rules; this only ends the loop.
+      fragments.set(name, nothing)
+      const fragment = context.getFragment(name)
+      if (!fragment) return nothing
+      const measured = measure(
+        fragment.selectionSet,
+        schema.getType(fragment.typeCondition.name.value),
+      )
+      fragments.set(name, measured)
+      return measured
     }
 
-    const depthOf = (set: SelectionSetNode, depth: number, seen: Set<string>): number => {
-      let deepest = depth
-      for (const selection of set.selections) {
-        if (deepest > maxDepth) break
-        if (selection.kind === Kind.FIELD) {
-          // Schema questions (__schema, __type) are deep by nature and only answered outside
-          // production (introspection is off there), so they don't count; codegen needs them.
-          if (selection.name.value.startsWith('__')) continue
-          if (selection.selectionSet) {
-            deepest = Math.max(deepest, depthOf(selection.selectionSet, depth + 1, seen))
-          }
-        } else if (selection.kind === Kind.INLINE_FRAGMENT) {
-          deepest = Math.max(deepest, depthOf(selection.selectionSet, depth, seen))
-        } else {
-          const name = selection.name.value
-          const fragment = fragments.get(name)
-          if (fragment && !seen.has(name)) {
-            deepest = Math.max(
-              deepest,
-              depthOf(fragment.selectionSet, depth, new Set([...seen, name])),
-            )
-          }
-        }
+    const measureField = (field: FieldNode, parent: GraphQLNamedType | undefined): Measured => {
+      const name = field.name.value
+      // Schema questions (__schema, __type) are deep by nature and only answered outside
+      // production (introspection is off there), so they don't count; codegen needs them.
+      if (name.startsWith('__')) return { size: 0, lists: new Set() }
+      const type = isObjectType(parent) ? parent.getFields()[name]?.type : undefined
+      const { size, lists } = field.selectionSet
+        ? measure(field.selectionSet, type && getNamedType(type))
+        : { size: 0, lists: new Set<string>() }
+      const isObject = field.selectionSet !== undefined
+      if (!parent || !isObject || !isListType(getNullableType(type))) {
+        return { size: fieldSize(size, isObject, 1), lists }
       }
-      return deepest
+      const list = `${parent.name}.${name}`
+      const listSize = lists.has(list) ? REPEATED_LIST_SIZE : LIST_SIZE
+      return { size: fieldSize(size, isObject, listSize), lists: new Set([...lists, list]) }
+    }
+
+    const measure = (set: SelectionSetNode, parent: GraphQLNamedType | undefined): Measured => {
+      const parts = set.selections.map((selection) => {
+        if (selection.kind === Kind.FIELD) return measureField(selection, parent)
+        if (selection.kind === Kind.FRAGMENT_SPREAD) return measureFragment(selection.name.value)
+        const on = selection.typeCondition?.name.value
+        return measure(selection.selectionSet, on ? schema.getType(on) : parent)
+      })
+      return {
+        size: parts.reduce((total, { size }) => join(total, size), 0),
+        lists: new Set(parts.flatMap(({ lists }) => [...lists])),
+      }
     }
 
     return {
       OperationDefinition(operation) {
-        if (depthOf(operation.selectionSet, 1, new Set()) > maxDepth) {
-          context.reportError(
-            new GraphQLError(
-              `This query is nested too deeply (more than ${String(maxDepth)} levels).`,
-              {
-                nodes: [operation],
-              },
-            ),
-          )
+        const root = schema.getRootType(operation.operation) ?? undefined
+        if (measure(operation.selectionSet, root).size > max) {
+          context.reportError(new GraphQLError(message, { nodes: [operation] }))
         }
       },
     }
   }
 }
+
+/** GraphQL validation rule: rejects queries nested deeper than `maxDepth` fields. */
+export const depthLimit = (maxDepth: number) =>
+  sizeLimit(
+    // The operation itself is the first level.
+    maxDepth - 1,
+    `This query is nested too deeply (more than ${String(maxDepth)} levels).`,
+    Math.max,
+    (inside, isObject) => (isObject ? inside + 1 : 0),
+  )
+
+/**
+ * GraphQL validation rule: rejects queries that could return too much, e.g. a list inside a list
+ * inside a list. Each field counts as one value, times the assumed size of the lists it's in.
+ */
+export const costLimit = (maxCost: number) =>
+  sizeLimit(
+    maxCost,
+    'This query asks for too much at once. Ask for less, or split it into several queries.',
+    (a, b) => a + b,
+    (inside, _isObject, listSize) => 1 + inside * listSize,
+  )

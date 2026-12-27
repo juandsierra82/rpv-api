@@ -5,6 +5,7 @@ import type {
 } from '../../generated/prisma/client.ts'
 import { signedAmountCents } from '../../ledger/balance.ts'
 import { assertNoPayments, checkTransactions, lockLedger } from '../../ledger/ledgerRules.ts'
+import { matchToCharges, replaceMatches } from '../../ledger/paymentMatches.ts'
 import { badUserInput, conflict, forbidden, notFound, notNull } from '../errors.ts'
 import type {
   MutationResolvers,
@@ -14,7 +15,7 @@ import type {
 } from '../generated/resolvers-types.ts'
 import type { TransactionParent } from '../models.ts'
 import { requiredText } from '../inputChecks.ts'
-import { transactionInclude, transactionOrder } from '../transactionsByTransactee.ts'
+import { transactionInclude } from '../transactionsByTransactee.ts'
 import { assertNoDocuments, withStatus } from './documents.ts'
 import { hasTags, tagList, toTags } from './tags.ts'
 
@@ -57,16 +58,45 @@ async function totalOf(group: GroupModel, kind: 'CHARGE' | 'PAYMENT', prisma: Pr
     .reduce((total, { amountCents }) => total + amountCents, 0)
 }
 
-/** Prisma batches this lookup too: a list of charges loads all their payments at once. */
-const appliedTo = async (id: string, prisma: PrismaClient) =>
-  (await prisma.transaction.findUnique({ where: { id } }).appliedBy({
-    include: transactionInclude,
-    orderBy: [...transactionOrder],
-  })) ?? []
+const matchInclude = {
+  payment: { include: transactionInclude },
+  charge: { include: transactionInclude },
+} as const satisfies Prisma.PaymentMatchInclude
 
-/** A charge someone owes, not a payment or the negative charge that cancels another. */
-const isOwed = ({ kind, group }: TransactionParent) =>
-  kind === 'CHARGE' && group.reversesGroupId === null
+/** Prisma batches these lookups too: a list of transactions loads all its matches at once. */
+const matchesOf = async ({ id, kind }: TransactionParent, prisma: PrismaClient) => {
+  const transaction = prisma.transaction.findUnique({ where: { id } })
+  const matches =
+    kind === 'PAYMENT'
+      ? transaction.coveredCharges({
+          include: matchInclude,
+          orderBy: [
+            { charge: { group: { date: 'asc' } } },
+            { charge: { group: { number: 'asc' } } },
+          ],
+        })
+      : transaction.coveringPayments({
+          include: matchInclude,
+          orderBy: [
+            { payment: { group: { date: 'asc' } } },
+            { payment: { group: { number: 'asc' } } },
+          ],
+        })
+  return (await matches) ?? []
+}
+
+const matchedCents = async (transaction: TransactionParent, prisma: PrismaClient) =>
+  (await matchesOf(transaction, prisma)).reduce((total, match) => total + match.amountCents, 0)
+
+/** What isn't matched yet: owed on a charge, credit on a payment. Nothing once reversed. */
+const unmatchedCents = async (transaction: TransactionParent, prisma: PrismaClient) =>
+  transaction.group.reversedBy
+    ? 0
+    : transaction.amountCents - (await matchedCents(transaction, prisma))
+
+/** Of this kind, and not in a group that cancels another. */
+const isOwn = ({ kind, group }: TransactionParent, wanted: TransactionParent['kind']) =>
+  kind === wanted && group.reversesGroupId === null
 
 export const transactionQueries: QueryResolvers = {
   transaction: async (_parent, { id }, { prisma, access }) => {
@@ -102,12 +132,20 @@ export const transactionQueries: QueryResolvers = {
 }
 
 export const transactionMutations: MutationResolvers = {
+  setPaymentMatches: (_parent, { paymentId, matches }, { prisma }) =>
+    prisma.$transaction(async (tx) => {
+      await replaceMatches(tx, paymentId, matches)
+      return tx.transaction.findUniqueOrThrow({
+        where: { id: paymentId },
+        include: transactionInclude,
+      })
+    }),
   createTransactionGroup: (_parent, { input }, { prisma, currentUser }) =>
     prisma.$transaction(async (tx) => {
       const description = requiredText(input.description, 'description')
       await lockLedger(tx)
-      const { rows } = await checkTransactions(tx, input.transactions)
-      return tx.transactionGroup.create({
+      const { rows, payments } = await checkTransactions(tx, input.transactions)
+      const group = await tx.transactionGroup.create({
         data: {
           date: input.date,
           description,
@@ -116,6 +154,8 @@ export const transactionMutations: MutationResolvers = {
           transactions: { createMany: { data: rows.map((row) => row.data) } },
         },
       })
+      await matchToCharges(tx, payments)
+      return group
     }),
   updateTransactionGroup: (_parent, { id, input }, { prisma }) =>
     prisma.$transaction(async (tx) => {
@@ -127,15 +167,21 @@ export const transactionMutations: MutationResolvers = {
         if (group.reversesGroupId || group.reversedBy) {
           throw conflict('The transactions of a reversed or reversing group cannot change.')
         }
-        const { rows, removedIds } = await checkTransactions(tx, inputs, group.transactions)
+        const { rows, removedIds, rematchedIds, payments } = await checkTransactions(
+          tx,
+          inputs,
+          group.transactions,
+        )
         await assertNoTransactionDocuments(tx, removedIds)
+        await tx.paymentMatch.deleteMany({ where: { paymentId: { in: rematchedIds } } })
         await tx.transaction.deleteMany({ where: { id: { in: removedIds } } })
-        for (const row of rows) {
-          if (row.id) await tx.transaction.update({ where: { id: row.id }, data: row.data })
+        for (const { isNew, data } of rows) {
+          if (!isNew) await tx.transaction.update({ where: { id: data.id }, data })
         }
         await tx.transaction.createMany({
-          data: rows.filter((row) => !row.id).map((row) => ({ ...row.data, groupId: id })),
+          data: rows.filter((row) => row.isNew).map((row) => ({ ...row.data, groupId: id })),
         })
+        await matchToCharges(tx, payments)
       }
       return tx.transactionGroup.update({
         where: { id },
@@ -157,7 +203,7 @@ export const transactionMutations: MutationResolvers = {
       await assertNoPayments(
         tx,
         transactions.map((transaction) => transaction.id),
-        'Payments of other groups apply to its charges. Delete those first.',
+        'Payments of other groups cover its charges. Delete or rematch those first.',
       )
       await assertNoDocuments(tx, 'TRANSACTION_GROUP', id)
       await assertNoTransactionDocuments(
@@ -214,8 +260,6 @@ export const transactionMutations: MutationResolvers = {
                 personId: original.personId,
                 paidBy: original.paidBy,
                 method: original.method,
-                // A cancelled charge points to itself, a cancelled payment to the charge it paid.
-                appliesToId: original.kind === 'CHARGE' ? original.id : original.appliesToId,
               })),
             },
           },
@@ -253,24 +297,13 @@ export const Transaction: TransactionResolvers = {
       : null,
   person: ({ personId }, _args, { prisma }) =>
     personId ? prisma.person.findUnique({ where: { id: personId } }) : null,
-  appliesTo: ({ appliesToId }, _args, { prisma }) =>
-    appliesToId
-      ? prisma.transaction.findUnique({ where: { id: appliesToId }, include: transactionInclude })
-      : null,
-  appliedBy: ({ id }, _args, { prisma }) => appliedTo(id, prisma),
-  paidCents: async (transaction, _args, { prisma }) =>
-    isOwed(transaction)
-      ? (await appliedTo(transaction.id, prisma))
-          .filter(({ kind }) => kind === 'PAYMENT')
-          .reduce((total, { amountCents }) => total + amountCents, 0)
-      : null,
-  balanceCents: async (transaction, _args, { prisma }) =>
-    isOwed(transaction)
-      ? (await appliedTo(transaction.id, prisma)).reduce(
-          (total, applied) => total + signedAmountCents(applied),
-          transaction.amountCents,
-        )
-      : null,
+  matches: (transaction, _args, { prisma }) => matchesOf(transaction, prisma),
+  paidCents: (transaction, _args, { prisma }) =>
+    isOwn(transaction, 'CHARGE') ? matchedCents(transaction, prisma) : null,
+  balanceCents: (transaction, _args, { prisma }) =>
+    isOwn(transaction, 'CHARGE') ? unmatchedCents(transaction, prisma) : null,
+  unmatchedCents: (transaction, _args, { prisma }) =>
+    isOwn(transaction, 'PAYMENT') ? unmatchedCents(transaction, prisma) : null,
 }
 
 export const TransactionGroup: TransactionGroupResolvers = {

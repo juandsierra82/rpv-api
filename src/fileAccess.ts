@@ -5,7 +5,7 @@ import { canReadResource } from './graphql/resolvers/documents.ts'
 
 /**
  * For /files: a file that belongs to a document of e.g. a unit follows the same read rules as the
- * document itself (403 otherwise). Generic documents' files are open to any signed-in user.
+ * document itself (403 otherwise), and an invoice's file is for admins only. Other generic documents' files are open to any signed-in user.
  */
 export function fileAccess(prisma: PrismaClient): RequestHandler {
   return (req, res, next) => {
@@ -18,13 +18,14 @@ export function fileAccess(prisma: PrismaClient): RequestHandler {
       }
       const url = `/files${path}`
       const owners = await prisma.document.findMany({
-        where: { url, resourceType: { not: null } },
-        select: { resourceType: true, resourceId: true },
+        where: { url, OR: [{ resourceType: { not: null } }, { type: 'INVOICE' }] },
+        select: { type: true, resourceType: true, resourceId: true },
       })
       if (owners.length === 0) return true
       const access = createAccess(prisma, res.locals.currentUser)
-      for (const { resourceType, resourceId } of owners) {
-        if (!resourceType || !resourceId) continue
+      for (const { type, resourceType, resourceId } of owners) {
+        if (type === 'INVOICE' && !access.isAdmin) continue
+        if (!resourceType || !resourceId) return true
         if (await canReadResource(prisma, access, resourceType, resourceId)) return true
       }
       return false

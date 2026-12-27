@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { fundingMutations } from '../graphql/resolvers/funding.ts'
-import { transactionMutations } from '../graphql/resolvers/transactions.ts'
+import { Transaction, transactionMutations } from '../graphql/resolvers/transactions.ts'
+import { transactionInclude } from '../graphql/transactionsByTransactee.ts'
 import { adminContext, day, expectRefused, testDatabase } from '../test/db/database.ts'
 import { expectGraphQLError, run } from '../test/helpers.ts'
 
@@ -347,31 +348,198 @@ describe('a transaction', () => {
   })
 })
 
-describe('a payment applies only to', () => {
-  const pay = async (applies_to_id: string, values: object = {}) =>
-    rawTransaction(await rawGroup(), { kind: 'PAYMENT', applies_to_id, ...values })
-  const wrong = /only apply to a charge of the same unit or project/
-
-  it('a charge of the same unit or project', async () => {
-    const charge = await rawTransaction(await rawGroup())
-    const payment = await pay(charge)
-    await expectRefused(pay(payment), wrong)
-    await expectRefused(pay(charge, { transactee_id: otherUnit }), wrong)
-    await expectRefused(pay(charge, { transactee_type: 'PROJECT', transactee_id: project }), wrong)
-    await expectRefused(pay(charge, { kind: 'CHARGE' }), wrong)
-  })
-
-  it('a charge that then stays as it is', async () => {
-    const charge = await rawTransaction(await rawGroup())
-    await pay(charge)
-    await expectRefused(
-      sql('UPDATE transactions SET transactee_id = $2 WHERE id = $1', [charge, otherUnit]),
-      /cannot become something else/,
+describe('payment matches', () => {
+  /** A raw charge or payment of the unit, in its own group. */
+  const entry = async (kind: string, amount_cents: number, values: object = {}) =>
+    rawTransaction(await rawGroup(), { kind, amount_cents, ...values })
+  const match = (payment_id: string, charge_id: string, amount_cents: number) =>
+    insert('payment_matches', { payment_id, charge_id, amount_cents })
+  const matchesOf = (id: string) =>
+    sql(
+      `SELECT payment_id, charge_id, amount_cents FROM payment_matches
+       WHERE $1 IN (payment_id, charge_id) ORDER BY amount_cents`,
+      [id],
     )
-    await expectRefused(sql('DELETE FROM transactions WHERE id = $1', [charge]), 'applies_to_id')
+  const setMatches = (paymentId: string, matches: object[]) =>
+    run(transactionMutations.setPaymentMatches, {}, { paymentId, matches }, context)
+  const read = async (id: string) => {
+    const transaction = await db.prisma.transaction.findUniqueOrThrow({
+      where: { id },
+      include: transactionInclude,
+    })
+    const [paid, balance, unmatched] = await Promise.all(
+      (['paidCents', 'balanceCents', 'unmatchedCents'] as const).map((field) =>
+        run(Transaction[field], transaction, {}, context),
+      ),
+    )
+    return { paid, balance, unmatched }
+  }
+  const groupOf = async (id: string) =>
+    (await sql<{ group_id: string }>('SELECT group_id FROM transactions WHERE id = $1', [id]))[0]
+      ?.group_id ?? ''
+
+  it('a payment made ahead can cover a later charge, even once sent', async () => {
+    const payment = await createGroup([unitEntry('PAYMENT', 500)])
+    await markSent(payment.id)
+    const paymentId = await firstId(payment)
+    expect(await read(paymentId)).toEqual({ paid: null, balance: null, unmatched: 500 })
+    const charge = await createGroup([unitEntry('CHARGE', 300)])
+    await markSent(charge.id)
+    const chargeId = await firstId(charge)
+
+    expect(
+      await changeIn('units', unit, () => setMatches(paymentId, [{ chargeId, amountCents: 300 }])),
+    ).toEqual([0, 0])
+    expect(await read(chargeId)).toEqual({ paid: 300, balance: 0, unmatched: null })
+    expect(await read(paymentId)).toMatchObject({ unmatched: 200 })
+    await setMatches(paymentId, [])
+    expect(await read(chargeId)).toMatchObject({ paid: 0, balance: 300 })
   })
 
-  it('a charge nobody deletes meanwhile', async () => {
+  it('a wrong charge, paid and sent, can be corrected and the payment moved', async () => {
+    const wrong = await createGroup([unitEntry('CHARGE', 500)])
+    const wrongId = await firstId(wrong)
+    const payment = await createGroup([unitEntry('PAYMENT', 500, { appliesToId: wrongId })])
+    const paymentId = await firstId(payment)
+    await markSent(wrong.id)
+    await markSent(payment.id)
+
+    await reverse(wrong.id)
+    expect(await matchesOf(paymentId)).toEqual([])
+    expect(await read(wrongId)).toMatchObject({ paid: 0, balance: 0 })
+    expect(await read(paymentId)).toMatchObject({ unmatched: 500 })
+
+    const right = await firstId(await createGroup([unitEntry('CHARGE', 450)]))
+    await setMatches(paymentId, [{ chargeId: right, amountCents: 450 }])
+    expect(await read(right)).toMatchObject({ paid: 450, balance: 0 })
+    expect(await read(paymentId)).toMatchObject({ unmatched: 50 })
+  })
+
+  it('a reversed payment no longer pays its charge', async () => {
+    const chargeId = await firstId(await createGroup([unitEntry('CHARGE', 500)]))
+    const payment = await createGroup([unitEntry('PAYMENT', 500, { appliesToId: chargeId })])
+    expect(await read(chargeId)).toMatchObject({ balance: 0 })
+    await reverse(payment.id)
+    expect(await read(chargeId)).toMatchObject({ paid: 0, balance: 500 })
+    expect(await read(await firstId(payment))).toMatchObject({ unmatched: 0 })
+  })
+
+  it('follow edits of the group: kept when omitted, replaced or removed when given', async () => {
+    const [a = '', b = ''] = await idsOf(
+      await createGroup([unitEntry('CHARGE', 300), unitEntry('CHARGE', 300)]),
+    )
+    const group = await createGroup([unitEntry('PAYMENT', 500, { appliesToId: a })])
+    const id = await firstId(group)
+    const matched = [{ payment_id: id, charge_id: a, amount_cents: 300 }]
+    expect(await matchesOf(id)).toEqual(matched)
+    await updateGroup(group.id, [unitEntry('PAYMENT', 400, { id })])
+    expect(await matchesOf(id)).toEqual(matched)
+    await expectGraphQLError(
+      updateGroup(group.id, [unitEntry('PAYMENT', 299, { id })]),
+      'CONFLICT',
+      /already matched/,
+    )
+    await updateGroup(group.id, [unitEntry('PAYMENT', 200, { id, appliesToId: b })])
+    expect(await matchesOf(id)).toEqual([{ payment_id: id, charge_id: b, amount_cents: 200 }])
+    await updateGroup(group.id, [unitEntry('PAYMENT', 200, { id, appliesToId: null })])
+    expect(await matchesOf(id)).toEqual([])
+  })
+
+  it('are only between a payment and a charge of the same unit or project', async () => {
+    const charge = await entry('CHARGE', 100)
+    const payment = await entry('PAYMENT', 100)
+    const wrong = /only be matched to a charge of the same unit or project/
+    await expectRefused(match(charge, payment, 10), wrong)
+    await expectRefused(match(payment, payment, 10), wrong)
+    await expectRefused(
+      match(payment, await entry('CHARGE', 100, { transactee_id: otherUnit }), 10),
+      wrong,
+    )
+    const ofProject = { transactee_type: 'PROJECT', transactee_id: project }
+    await expectRefused(match(payment, await entry('CHARGE', 100, ofProject), 10), wrong)
+    const unknown = '00000000-0000-4000-8000-000000000003'
+    await expectRefused(match(payment, unknown, 10), 'payment_matches_charge_id_fkey')
+    await expectRefused(match(unknown, charge, 10), 'payment_matches_payment_id_fkey')
+  })
+
+  it('never add up to more than the payment or the charge', async () => {
+    const [charge, other, payment, second] = await Promise.all([
+      entry('CHARGE', 100),
+      entry('CHARGE', 500),
+      entry('PAYMENT', 150),
+      entry('PAYMENT', 500),
+    ])
+    await expectRefused(match(payment, charge, 0), 'payment_matches_amount_check')
+    await expectRefused(match(payment, charge, 101), /charge cannot be matched for more/)
+    await match(payment, charge, 90)
+    await expectRefused(match(payment, charge, 5), 'payment_matches_payment_id_charge_id_key')
+    await expectRefused(match(payment, other, 61), /payment cannot be matched for more/)
+    await expectRefused(match(second, charge, 11), /charge cannot be matched for more/)
+    await match(payment, other, 60)
+    await match(second, charge, 10)
+    await expectRefused(
+      sql('UPDATE payment_matches SET amount_cents = 11 WHERE payment_id = $1', [second]),
+      /charge cannot be matched for more/,
+    )
+  })
+
+  it('not even when two are saved at once', async () => {
+    const charge = await entry('CHARGE', 100)
+    const results = await Promise.allSettled(
+      (await Promise.all([entry('PAYMENT', 100), entry('PAYMENT', 100)])).map((payment) =>
+        match(payment, charge, 60),
+      ),
+    )
+    expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected'])
+  })
+
+  it('are refused on a reversed charge or payment, and on a reversal', async () => {
+    const charge = await entry('CHARGE', 100)
+    const payment = await entry('PAYMENT', 100)
+    const reversedCharge = await entry('CHARGE', 100)
+    const reversal = await firstId(await reverse(await groupOf(reversedCharge)))
+    const wrong = /neither can be reversed/
+    await expectRefused(match(payment, reversedCharge, 10), wrong)
+    await expectRefused(match(payment, reversal, 10), wrong)
+    await reverse(await groupOf(payment))
+    await expectRefused(match(payment, charge, 10), wrong)
+  })
+
+  it('hold their charge and payment as they are', async () => {
+    const charge = await entry('CHARGE', 100)
+    const payment = await entry('PAYMENT', 100)
+    await match(payment, charge, 80)
+    const change = (id: string, set: string) =>
+      sql(`UPDATE transactions SET ${set} WHERE id = $1`, [id])
+    const held = /cannot become something else, or less than what is matched/
+    for (const id of [charge, payment]) {
+      await expectRefused(change(id, `transactee_id = '${otherUnit}'`), held)
+      await expectRefused(change(id, 'amount_cents = 79'), held)
+      await change(id, 'amount_cents = 80')
+    }
+    await expectRefused(change(payment, "kind = 'CHARGE', description = 'x'"), held)
+    await expectRefused(
+      sql('DELETE FROM transactions WHERE id = $1', [charge]),
+      'payment_matches_charge_id_fkey',
+    )
+    await sql('DELETE FROM transactions WHERE id = $1', [payment])
+    expect(await matchesOf(charge)).toEqual([])
+    await sql('DELETE FROM transactions WHERE id = $1', [charge])
+  })
+
+  it('go with a group that holds both the charge and its payment', async () => {
+    const group = await createGroup([unitEntry('CHARGE', 100)])
+    const [id = ''] = await idsOf(group)
+    await updateGroup(group.id, [
+      unitEntry('CHARGE', 100, { id }),
+      unitEntry('PAYMENT', 100, { appliesToId: id }),
+    ])
+    expect(await matchesOf(id)).toHaveLength(1)
+    await deleteGroup(group.id)
+    expect(await matchesOf(id)).toEqual([])
+  })
+
+  it('keep a charge that another payment covers from being deleted meanwhile', async () => {
     const group = await createGroup([unitEntry('CHARGE', 100)])
     const appliesToId = await firstId(group)
     const results = await Promise.allSettled([

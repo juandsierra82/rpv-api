@@ -236,11 +236,10 @@ model Transaction {
   paidBy             String?              @map("paid_by")
   /// Payments only.
   method             PaymentMethod?
-  /// The charge this pays, of the same unit or project (trigger).
-  appliesToId        String?              @map("applies_to_id") @db.Uuid
-  /// NoAction: a charge and its payment can go together, but a charge can't be deleted on its own.
-  appliesTo          Transaction?         @relation("AppliesTo", fields: [appliesToId], references: [id], onDelete: NoAction)
-  appliedBy          Transaction[]        @relation("AppliesTo")
+  /// On a payment: the charges it covers.
+  coveredCharges     PaymentMatch[]       @relation("MatchPayment")
+  /// On a charge: the payments that cover it.
+  coveringPayments   PaymentMatch[]       @relation("MatchCharge")
   taggings           Tagging[]
   createdAt          DateTime             @default(now()) @map("created_at")
   updatedAt          DateTime             @updatedAt @map("updated_at")
@@ -250,8 +249,26 @@ model Transaction {
   @@index([vendorId])
   @@index([fundingDirectiveId])
   @@index([personId])
-  @@index([appliesToId])
   @@map("transactions")
+}
+
+/// How much of a payment covers a charge of the same unit or project. Not locked with their groups:
+/// it can change after they were sent to the accountant. What a payment has left is credit.
+model PaymentMatch {
+  id          String      @id @default(uuid()) @db.Uuid
+  paymentId   String      @map("payment_id") @db.Uuid
+  payment     Transaction @relation("MatchPayment", fields: [paymentId], references: [id], onDelete: Cascade)
+  chargeId    String      @map("charge_id") @db.Uuid
+  /// NoAction, checked at commit: a charge can't be deleted while a payment covers it.
+  charge      Transaction @relation("MatchCharge", fields: [chargeId], references: [id], onDelete: NoAction)
+  /// Above 0; never more in total than the payment or the charge (trigger).
+  amountCents Int         @map("amount_cents")
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  @@unique([paymentId, chargeId])
+  @@index([chargeId])
+  @@map("payment_matches")
 }
 
 /// Where money comes from: a special assessment, a budget, reserves.
@@ -670,6 +687,7 @@ enum DocumentType {
   LEGAL
   NOTICE
   OFFICIAL
+  INVOICE
 }
 
 /// A document entry: a file (PDF) or an external link. Only metadata and the URL are stored.

@@ -259,7 +259,7 @@ curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKE
 }' | jq
 
 curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
-  "query": "mutation ($input: CreateTransactionGroupInput!) { createTransactionGroup(input: $input) { number transactions { appliesTo { description } unit { balanceCents } } } }",
+  "query": "mutation ($input: CreateTransactionGroupInput!) { createTransactionGroup(input: $input) { number transactions { matches { amountCents charge { description } } unit { balanceCents } } } }",
   "variables": { "input": { "date": "2027-01-10", "description": "Maintenance payment", "reference": "1001", "transactions": [{ "transacteeType": "UNIT", "transacteeId": "<unit id>", "kind": "PAYMENT", "amountCents": 25000, "paidBy": "Jane Doe", "method": "CHECK", "appliesToId": "<charge id>" }] } }
 }' | jq
 
@@ -430,7 +430,8 @@ announcements            documents ──< document_sections
 | `unit_owners` | `unit_id`, `person_id`, `owner_since`; one row per (unit, person) |
 | `unit_residents` | `unit_id`, `person_id`, `resident_since`, `type` (`OWNER` / `TENANT` / `OTHER`); one row per (unit, person) |
 | `transaction_groups` | `number` (assigned), `date`, `year` (generated), `description`, `reference`, `created_by_id`, `sent_to_accountant_at`, `reverses_group_id` |
-| `transactions` | `group_id`, `transactee_type` (`UNIT` / `PROJECT`), `transactee_id`, `kind` (`CHARGE` / `PAYMENT`), `category`, `amount_cents`, `vendor_id`, `funding_directive_id`, `due_date`, `description`, `notes`, `person_id`, `paid_by`, `method`, `applies_to_id` (the charge a payment pays) |
+| `transactions` | `group_id`, `transactee_type` (`UNIT` / `PROJECT`), `transactee_id`, `kind` (`CHARGE` / `PAYMENT`), `category`, `amount_cents`, `vendor_id`, `funding_directive_id`, `due_date`, `description`, `notes`, `person_id`, `paid_by`, `method` |
+| `payment_matches` | `payment_id`, `charge_id`, `amount_cents` (how much of the payment covers the charge); unique pair |
 | `funding_directives` | `name`, `amount_cents`, `description`, stored totals |
 | `project_funding` | `project_id`, `funding_directive_id`; one row per pair |
 | `vendors` | `name`, contact and address fields, `notes`, `archived_at`, stored totals |
@@ -441,7 +442,7 @@ announcements            documents ──< document_sections
 | `notes` | `notable_type` (`PROJECT`), `notable_id`, `user_id` (who wrote it), `body` |
 | `completions` | exactly one of `project_id`, `workflow_id`, `step_id`; `due_date`, `completed_date`, `marked_by_id` |
 | `announcements` | `date`, `title`, `body` |
-| `documents` | `namespace_prefix` (indexed slug path), `kind` (`FILE` / `LINK`), `title`, `description`, `url`, `sort_order`, `archived_at`, `deleted_at`, `type` (`GENERAL` / `MINUTE` / `FINANCIAL` / `LEGAL` / `NOTICE` / `OFFICIAL`), `resource_type` (`UNIT` / `PERSON` / `BUILDING` / `COMMITTEE` / `PROJECT` / `VENDOR` / `TRANSACTION_GROUP` / `TRANSACTION`), `resource_id` |
+| `documents` | `namespace_prefix` (indexed slug path), `kind` (`FILE` / `LINK`), `title`, `description`, `url`, `sort_order`, `archived_at`, `deleted_at`, `type` (`GENERAL` / `MINUTE` / `FINANCIAL` / `LEGAL` / `NOTICE` / `OFFICIAL` / `INVOICE`), `resource_type` (`UNIT` / `PERSON` / `BUILDING` / `COMMITTEE` / `PROJECT` / `VENDOR` / `TRANSACTION_GROUP` / `TRANSACTION`), `resource_id` |
 | `document_sections` | `document_id`, `label` (e.g. "§ 718.111"), `title`, `url`, `sort_order`; deleted with their document |
 | `committees` | `building_id`, `type` (`BOARD` / `DISCIPLINARY` / `BUILDING_MANAGEMENT`), `name`, `description`, `start_date`, `end_date`, `max_members`; unique (building, type, start date) |
 | `roles` | `code` (unique, e.g. `BOARD_PRESIDENT`), `name` (the title), `description`, `committee_type`, `max_holders` (null = no limit), `sort_order` |
@@ -458,7 +459,7 @@ Every table has a UUID `id`, `created_at` and `updated_at`. A resident's `isOwne
 - **Amounts** are positive whole cents, and `kind` says which way they count. `balanceCents` is charges minus payments: what a unit owes, or what is still owed on a project or to a vendor. Triggers keep the totals on units, projects, vendors and funding directives.
 - **Groups:** transactions that happened together (one check, one bill) share a `TransactionGroup` with a number, date and reference. They're saved together or not at all.
 - **The accountant:** `transactionGroups(sent: false)` lists what they don't have yet. `markTransactionGroupsSent` locks groups for good; after that, `reverseTransactionGroup` corrects them with the same amounts negated.
-- **Payments** can point to the charge they pay (`appliesToId`), and take its vendor and funding directive unless given. A charge with payments can't be deleted, nor a unit or project with transactions.
+- **Payments** are matched to the charges they cover. `appliesToId` matches a payment to one charge as it's saved, up to what is owed, and takes the charge's vendor and funding directive unless given. `setPaymentMatches` splits or changes that, even once sent to the accountant; what isn't matched is credit. Reversing a charge or payment removes its matches. A charge with payments can't be deleted, nor a unit or project with transactions.
 - **Description:** required on a charge (what it's for), optional on a payment.
 - **People:** a unit's charge can also be tied to a person (`personId`), e.g. the resident who owes a fine: `Unit.transactions(personId: ...)`. Deleting the person keeps the transaction. `paidBy` is plain text, because the payer may not be in the system.
 
@@ -466,7 +467,7 @@ Every table has a UUID `id`, `created_at` and `updated_at`. A resident's `isOwne
 
 **Repeats:** a project, workflow or step can repeat: send `schedule: { startDate, frequency, on }`, e.g. `MONTHLY` on `SAME_WEEKDAY` from 2027-01-07 is the first Thursday of every month; `null` stops it. It comes back with a `label` ready to show. The API turns it into the `repeat_*` columns ([`src/projects/schedule.ts`](src/projects/schedule.ts)). `nextDueDate` is the oldest due date not done yet, so a date in the past is late. `addCompletion` marks a due date done and moves nothing else. A repeating step stays pending, and keeps its workflow open, until it gets an `actualEndDate`.
 
-**Notes:** admins write any number of notes on a project (`addNote`); the caller becomes the author. Everyone signed in sees them. An account that wrote notes can't be deleted (`CONFLICT`).
+**Notes:** admins write any number of notes on a project (`addNote`); the caller becomes the author. Only admins see them: for anyone else `Project.notes` is empty. An account that wrote notes can't be deleted (`CONFLICT`).
 
 **Documents:**
 - **Path:** each document has one path, `namespacePrefix`: lowercase slugs joined by `/`, e.g. `bylaws` or `bylaws/amendments`. Many documents can share a path. Folder names come from the last segment (`sublease-templates` → "Sublease Templates"). Asking for `bylaws` also returns `bylaws/amendments`, but not `bylaws-old`.
@@ -518,7 +519,8 @@ The script prints a link. Sign in in the browser, and the token is printed to th
 | `announcements`, `announcement` | yes | yes | yes | yes |
 | Shared data: units, owners, residents, people (name, email, phone), board, roles, generic documents | no | yes | yes | yes |
 | A unit's `balanceCents`, `transactions`, `documents` | no | only units they own or live in | yes | yes |
-| Projects and their notes, vendors, funding directives, projects' transactions, and the list of tags | no | yes | yes | yes |
+| Projects, vendors, funding directives, projects' transactions, and the list of tags | no | yes | yes | yes |
+| Project notes, and invoices (documents of type `INVOICE`) with their files | no | no | yes | no |
 | `transactionGroups`, `transactionGroup`, and their documents | no | no | yes | yes |
 | A person's `documents` and `user` account | no | only their own | yes | yes |
 | `users`, `user(id)` | no | no | yes | yes |
@@ -528,7 +530,7 @@ The script prints a link. Sign in in the browser, and the token is printed to th
 - **Writes:** one check in [`src/graphql/authPlugin.ts`](src/graphql/authPlugin.ts) rejects every mutation from anyone but an admin (`FORBIDDEN`) before any resolver runs. Only `login` and `redeemSignInLink` are open, and new mutations are covered automatically.
 - **Reads:** [`src/graphql/access.ts`](src/graphql/access.ts) decides per request. Lists don't fail on private fields: someone else's unit shows `balanceCents: null` and empty `transactions` / `documents`. Fetching one private record directly (`transaction(id)`, `document(id)`) is `FORBIDDEN`.
 - **"Own units"** are the units the user's person owns (`unit_owners`) or lives in (`unit_residents`). A user without a person sees shared data only.
-- **Files:** `/files/...` needs a token. A file follows the rule of the document it belongs to (403 otherwise), see [`src/fileAccess.ts`](src/fileAccess.ts).
+- **Files:** `/files/...` needs a token. A file follows the rule of the document it belongs to (403 otherwise), and an invoice's file is for admins, see [`src/fileAccess.ts`](src/fileAccess.ts).
 - **Role-based permissions** (e.g. the treasurer editing the ledger) come later.
 
 **Sign-in links:** sign someone in for 30 minutes as a **guest**: not an admin, sees the whole site and its files, can't change anything. Works with either provider.
@@ -558,7 +560,8 @@ The script prints a link. Sign in in the browser, and the token is printed to th
   - `Unit.balanceStatus` (`OWES` / `CREDIT` / `PAID_UP`)
   - `Transaction.signedAmountCents` (charges +, payments −)
   - `Project.isOngoing` (no projected end date)
-  - `Transaction.paidCents` and `balanceCents`: how much of a bill is paid and still owed. Null on payments. A payment counts on a bill only when it has that bill as `appliesToId`.
+  - `Transaction.paidCents` and `balanceCents`: how much of a bill is paid and still owed. Null on payments. A payment counts on a bill only once matched to it (`appliesToId`, or `setPaymentMatches`).
+  - `Transaction.unmatchedCents`: what a payment has left as credit. `Transaction.matches` lists what covers what.
   - A project's bills: `project { chargedCents paidCents balanceCents transactions(kind: CHARGE) { description vendor { name } dueDate amountCents paidCents balanceCents } }`. `kind: PAYMENT` lists the payments; leave it out for both.
   - `Person.ownedUnitNumbers` / `residenceUnitNumbers` / `isOwner` / `isTenant`
   - `Document.url` is always a full URL, and `requiresSignIn` says when it needs the token.

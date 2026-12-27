@@ -41,6 +41,8 @@ enum DocumentType {
   NOTICE
   "The association's official documents: bylaws, rules, forms."
   OFFICIAL
+  "Bills from vendors. Only admins see these documents and their files; for everyone else, guests included, lists leave them out."
+  INVOICE
 }
 
 "A kind of committee. Each committee is one period of a type."
@@ -260,10 +262,12 @@ type Transaction {
   amountCents: Int!
   "The amount as it counts toward the balance: positive for a charge, negative for a payment."
   signedAmountCents: Int!
-  "Charges only: what was paid on it so far. Counts only payments that apply to it (appliesTo)."
+  "Charges only: what was paid on it so far. Counts only what is matched to it (matches)."
   paidCents: Int
-  "Charges only: what is still owed on it. 0: paid or cancelled; negative: overpaid."
+  "Charges only: what is still owed on it. 0: paid or cancelled."
   balanceCents: Int
+  "Payments only: what covers no charge yet. It counts as credit in the unit's or project's balance."
+  unmatchedCents: Int
   "Projects only: who billed or was paid."
   vendor: Vendor
   "What the money belongs to, e.g. a special assessment."
@@ -279,10 +283,8 @@ type Transaction {
   paidBy: String
   "Payments only."
   method: PaymentMethod
-  "The charge this one pays (or, in a reversing group, cancels)."
-  appliesTo: Transaction
-  "Transactions that apply to this charge, e.g. its payments."
-  appliedBy: [Transaction!]!
+  "On a payment, the charges it covers; on a charge, the payments that cover it. Oldest first. Empty once reversed."
+  matches: [PaymentMatch!]!
   "Null unless you're an admin or a guest."
   group: TransactionGroup
   "By name."
@@ -291,6 +293,14 @@ type Transaction {
   documents(filterByStatus: DocumentStatus = ACTIVE): [Document!]!
   createdAt: DateTime!
   updatedAt: DateTime!
+}
+
+"How much of a payment covers a charge."
+type PaymentMatch {
+  id: ID!
+  payment: Transaction!
+  charge: Transaction!
+  amountCents: Int!
 }
 
 "Transactions that happened together, e.g. one check or one bill. Admins and guests only."
@@ -414,9 +424,9 @@ type Project {
   building: Building!
   "From first to last. Workflows form one line: each follows at most one other. By default only active ones; ARCHIVED lists only archived ones, ALL both."
   workflows(filterByStatus: WorkflowStatus = ACTIVE): [Workflow!]!
-  "The first active (not archived) workflow with a step that isn't done; null when every step is done or there are none."
+  "The first active (not archived) workflow that isn't finished and doesn't have to wait; null when all are finished or there are none. Finished: completed, or all its steps done. One without steps isn't finished until it's completed."
   currentWorkflow: Workflow
-  "The steps that can be done now, in workflow order: not done, and every required step before them is. From currentWorkflow, and from later workflows that don't require the one before them (parentRequired false) or whose required one has all its steps done. Empty when currentWorkflow is null."
+  "The steps that can be done now, in workflow order: not done, and every required step before them is. From currentWorkflow, and from later workflows that don't require the one before them (parentRequired false) or whose required one is finished. An archived workflow is skipped, but the one after it still waits for what it required. Empty when currentWorkflow is null, or has no steps yet."
   currentSteps: [WorkflowStep!]!
   "Percent of the active (not archived) workflows' steps that are done, 0–100; 0 without steps."
   percentComplete: Int!
@@ -432,10 +442,11 @@ type Project {
   balanceCents: Int!
   "Newest first."
   transactions(year: Int, kind: TransactionKind): [Transaction!]!
-  documents(filterByStatus: DocumentStatus = ACTIVE): [Document!]!
+  "The project's documents, ordered by path and sortOrder; optionally one type, e.g. INVOICE."
+  documents(type: DocumentType, filterByStatus: DocumentStatus = ACTIVE): [Document!]!
   "By name."
   tags: [Tag!]!
-  "Newest first."
+  "Newest first. Admins only: empty for everyone else, guests included."
   notes: [Note!]!
 }
 
@@ -475,7 +486,7 @@ type Workflow {
   percentComplete: Int!
   "Parents before children; steps side by side by sortOrder, then name."
   steps: [WorkflowStep!]!
-  "This workflow's pending steps that can be done now (isReady), whether or not the workflows before it are done. Can be several, one per branch. For where the project is, see Project.currentSteps."
+  "This workflow's pending steps with no required step pending before them, whether or not the workflow itself has to wait. Can be several, one per branch. For where the project is, see Project.currentSteps."
   currentSteps: [WorkflowStep!]!
   "The workflow and its steps."
   vendorAssignments(current: Boolean = true): [VendorAssignment!]!
@@ -499,7 +510,7 @@ type WorkflowStep {
   "The due dates done so far, latest first."
   completions: [Completion!]!
   isDone: Boolean!
-  "True for a pending step whose required parents are all done."
+  "True for a pending step that can be done now: its required parents are done, and its workflow doesn't have to wait for another. False with nothing in waitingOn: the workflow is waiting."
   isReady: Boolean!
   "The required parents that are still pending."
   waitingOn: [WorkflowStep!]!
@@ -1298,8 +1309,14 @@ input TransactionInput {
   personId: ID
   paidBy: String
   method: PaymentMethod
-  "Payments only: a charge of the same unit or project, already saved."
+  "Payments only: a charge of the same unit or project, already saved. Matches the payment to it, up to what is still owed; the rest is credit. On a kept transaction, omitted leaves its matches as they are and null removes them. To split a payment, use setPaymentMatches."
   appliesToId: ID
+}
+
+input PaymentMatchInput {
+  chargeId: ID!
+  "Must be greater than 0."
+  amountCents: Int!
 }
 
 input CreateTransactionGroupInput {
@@ -1638,15 +1655,21 @@ type Mutation {
   updateNote(id: ID!, body: String!): Note!
   deleteNote(id: ID!): Note!
 
+  """
+  Sets which charges a payment covers, replacing what it covered; an empty list makes it all credit. Changes no
+  amounts, so it also works once sent to the accountant. BAD_USER_INPUT: not a payment, another unit's or project's
+  charge, or more than the payment has or the charge still owes. CONFLICT when either was reversed.
+  """
+  setPaymentMatches(paymentId: ID!, matches: [PaymentMatchInput!]!): Transaction!
   "Saves the group and its transactions together, or nothing."
   createTransactionGroup(input: CreateTransactionGroupInput!): TransactionGroup!
-  "CONFLICT once sent, when removing a charge that has payments, or when changing the transactions of a reversed or reversing group."
+  "CONFLICT once sent, when removing a charge that has payments, when moving a matched transaction or lowering it below what is matched, or when changing the transactions of a reversed or reversing group."
   updateTransactionGroup(id: ID!, input: UpdateTransactionGroupInput!): TransactionGroup!
-  "For mistakes. CONFLICT once sent or reversed, while other groups' payments apply to its charges, or while it has documents."
+  "For mistakes. CONFLICT once sent or reversed, while other groups' payments cover its charges, or while it has documents."
   deleteTransactionGroup(id: ID!): TransactionGroup!
   "Can't be undone: the groups can't change afterwards. Ones already sent keep their first date."
   markTransactionGroupsSent(ids: [ID!]!): [TransactionGroup!]!
-  "Adds a group with the same transactions as negative amounts. CONFLICT if already reversed, or if it is a reversal."
+  "Adds a group with the same transactions as negative amounts, and removes their matches: a payment on a reversed charge becomes credit. CONFLICT if already reversed, or if it is a reversal."
   reverseTransactionGroup(id: ID!, date: Date!, description: String): TransactionGroup!
 
   createVendor(input: CreateVendorInput!): Vendor!
@@ -1686,7 +1709,7 @@ type Mutation {
   createWorkflow(input: CreateWorkflowInput!): Workflow!
   "CONFLICT when completing it while it has pending steps or its required parent isn't completed, or reopening it while a completed workflow requires it."
   updateWorkflow(id: ID!, input: UpdateWorkflowInput!): Workflow!
-  "Puts the workflow right after another one of the project, or first without a parentId. The others close the gap."
+  "Puts the workflow right after another one of the project, or first with parentId null (BAD_USER_INPUT without it). The others close the gap: the next one requires the one before only if both links were required."
   moveWorkflow(id: ID!, parentId: ID): Workflow!
   "Hides the workflow from lists and from the project's percentComplete. It keeps its place in the line. archivedAt defaults to now and can't be in the future; archiving again keeps the first date."
   archiveWorkflow(id: ID!, archivedAt: DateTime): Workflow!

@@ -74,6 +74,31 @@ describe('read rules', () => {
     expect(context.access[check]).toHaveBeenCalledWith('r1')
   })
 
+  it.each([
+    ['resourceDocuments', { resourceType: 'PROJECT', resourceId: 'pr1', type: 'INVOICE' }],
+    ['documents', {}],
+    ['documentFolders', {}],
+  ] as const)('%s leaves invoices out', async (query, args) => {
+    const prisma = mockPrisma()
+    prisma.document.findMany.mockResolvedValue([])
+    const where = () =>
+      (prisma.document.findMany.mock.lastCall as [{ where: object }] | undefined)?.[0].where
+    await run(documentQueries[query], {}, args, restricted(prisma))
+    expect(where()).toMatchObject({ NOT: { type: 'INVOICE' } })
+    await run(documentQueries[query], {}, args, mockContext(prisma))
+    expect(where()).not.toHaveProperty('NOT')
+  })
+
+  it("make a project's invoice FORBIDDEN, though its other documents are open", async () => {
+    const prisma = mockPrisma()
+    const contract = { id: 'd1', type: 'LEGAL', resourceType: 'PROJECT', resourceId: 'pr1' }
+    const read = () => run(documentQueries.document, {}, { id: 'd1' }, restricted(prisma))
+    prisma.document.findFirst.mockResolvedValue(contract)
+    await expect(read()).resolves.toBe(contract)
+    prisma.document.findFirst.mockResolvedValue({ ...contract, type: 'INVOICE' })
+    await expectGraphQLError(read(), 'FORBIDDEN', /invoices/)
+  })
+
   it("leave a project's transactions open to signed-in users", async () => {
     const prisma = mockPrisma()
     const transaction = { id: 't1', transacteeType: 'PROJECT', transacteeId: 'pr1' }

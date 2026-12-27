@@ -307,7 +307,14 @@ export async function seedProjects(
           fundingDirectiveId: transaction.funding && fundingIds.get(transaction.funding),
           method: transaction.method,
           dueDate: date(transaction.dueDate),
-          appliesToId: transaction.appliesTo && chargeIds.get(transaction.appliesTo),
+          coveredCharges: transaction.appliesTo
+            ? {
+                create: {
+                  chargeId: chargeIds.get(transaction.appliesTo),
+                  amountCents: transaction.amountCents,
+                },
+              }
+            : undefined,
           taggings: taggings(transaction.tags),
         },
       })

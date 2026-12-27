@@ -50,6 +50,7 @@ export const waitingOn = (workflow: WorkflowGraph, step: StepWithParents): StepW
     .filter((parent) => parent.isRequired && !parent.step.actualEndDate)
     .map((parent) => parent.step)
 
+/** Pending with nothing to wait for in its own workflow. The workflow itself may have to wait: blockingWorkflow. */
 export const isReady = (workflow: WorkflowGraph, step: StepWithParents): boolean =>
   !step.actualEndDate && waitingOn(workflow, step).length === 0
 
@@ -86,19 +87,38 @@ export function orderWorkflows<T extends Workflow>(workflows: T[]): T[] {
 const hasPendingSteps = (workflow: WorkflowGraph) =>
   workflow.steps.some((step) => !step.actualEndDate)
 
+/** Completed, or with all its steps done. One without steps is finished only once completed. */
+const isFinished = (workflow: WorkflowGraph) =>
+  workflow.actualEndDate !== null || (workflow.steps.length > 0 && !hasPendingSteps(workflow))
+
 /**
- * The active workflows with pending steps that can be worked on now, in the order given. One that
- * requires its parent waits until the parent's steps are done; an archived parent doesn't count.
- * The first is the project's current workflow.
+ * The unfinished workflow this one has to wait for, or null. An archived one is skipped, but what it
+ * requires still counts: the workflow after it waits for the one before it.
  */
-export function openWorkflows(workflows: WorkflowGraph[]): WorkflowGraph[] {
-  const byId = new Map(workflows.map((workflow) => [workflow.id, workflow]))
-  return workflows.filter((workflow) => {
-    if (workflow.archivedAt || !hasPendingSteps(workflow)) return false
-    const parent = workflow.parentId ? byId.get(workflow.parentId) : undefined
-    return !(workflow.parentRequired && parent && !parent.archivedAt && hasPendingSteps(parent))
-  })
+export function blockingWorkflow(
+  workflow: WorkflowGraph,
+  workflows: WorkflowGraph[],
+  isDone = isFinished,
+): WorkflowGraph | null {
+  let current = workflow
+  while (current.parentRequired) {
+    const parent = workflows.find((other) => other.id === current.parentId)
+    if (!parent || isDone(parent)) return null
+    if (!parent.archivedAt) return parent
+    current = parent
+  }
+  return null
 }
+
+/**
+ * The active, unfinished workflows that can be worked on now, in the order given. The first is the
+ * project's current workflow.
+ */
+export const openWorkflows = (workflows: WorkflowGraph[]): WorkflowGraph[] =>
+  workflows.filter(
+    (workflow) =>
+      !workflow.archivedAt && !isFinished(workflow) && !blockingWorkflow(workflow, workflows),
+  )
 
 export const readySteps = (workflow: WorkflowGraph): StepWithParents[] =>
   orderSteps(workflow).filter((step) => isReady(workflow, step))
@@ -155,7 +175,6 @@ const quoted = (items: { name: string }[]) => items.map(({ name }) => `"${name}"
 
 /** The first completion rule the project's workflows break, or null. */
 export function completionProblem(workflows: WorkflowGraph[]): string | null {
-  const byId = new Map(workflows.map((workflow) => [workflow.id, workflow]))
   for (const workflow of workflows) {
     for (const step of workflow.steps) {
       const pending = step.actualEndDate ? waitingOn(workflow, step) : []
@@ -168,9 +187,9 @@ export function completionProblem(workflows: WorkflowGraph[]): string | null {
     if (pending.length > 0) {
       return `The workflow "${workflow.name}" can't be completed while it has pending steps: ${quoted(pending)}.`
     }
-    const parent = workflow.parentId ? byId.get(workflow.parentId) : undefined
-    if (workflow.parentRequired && parent && !parent.archivedAt && !parent.actualEndDate) {
-      return `The workflow "${workflow.name}" can't be completed before the required workflow "${parent.name}".`
+    const blocking = blockingWorkflow(workflow, workflows, (other) => other.actualEndDate !== null)
+    if (blocking) {
+      return `The workflow "${workflow.name}" can't be completed before the required workflow "${blocking.name}".`
     }
   }
   return null

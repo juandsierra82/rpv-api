@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  blockingWorkflow,
   childrenOf,
   completionProblem,
   isReady,
@@ -176,6 +177,29 @@ describe('linksWithout', () => {
   })
 })
 
+describe('blockingWorkflow', () => {
+  const blocking = (middle: Partial<WorkflowGraph>, first: WorkflowGraph) => {
+    const last = workflow('last', ['z'], [], [], { parentId: 'middle' })
+    const between = workflow('middle', ['m'], [], [], { parentId: 'first', ...middle })
+    return blockingWorkflow(last, [last, between, first])?.id ?? null
+  }
+  const pending = workflow('first', ['a'])
+  const finished = workflow('first', ['a'], [], ['a'])
+  const archivedAt = done
+
+  it.each([
+    ['is pending', {}, pending, 'middle'],
+    ['is completed', { actualEndDate: done }, pending, null],
+    ['has no steps', { steps: [] }, finished, 'middle'],
+    ['has no steps but is completed', { steps: [], actualEndDate: done }, finished, null],
+    ['is archived and requires a pending one', { archivedAt }, pending, 'first'],
+    ['is archived and requires a finished one', { archivedAt }, finished, null],
+    ['is archived and requires none', { archivedAt, parentRequired: false }, pending, null],
+  ])('a workflow whose earlier one %s', (_case, middle, first, expected) => {
+    expect(blocking(middle, first)).toBe(expected)
+  })
+})
+
 describe('completionProblem', () => {
   const finished = { actualEndDate: done }
 
@@ -198,6 +222,16 @@ describe('completionProblem', () => {
     expect(
       completionProblem([workflow('w', ['a', 'b'], [link('b', 'a')], ['a'], finished)]),
     ).toMatch(/"w" can't be completed while it has pending steps: "b"/)
+  })
+
+  it('an archived workflow in between passes the requirement on', () => {
+    expect(
+      completionProblem([
+        workflow('w1', ['a']),
+        workflow('w2', [], [], [], { parentId: 'w1', archivedAt: done }),
+        workflow('w3', [], [], [], { ...finished, parentId: 'w2' }),
+      ]),
+    ).toMatch(/"w3" can't be completed before the required workflow "w1"/)
   })
 
   it.each([

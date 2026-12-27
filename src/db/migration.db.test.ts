@@ -13,6 +13,7 @@ describe('moving the old ledger', () => {
   let unit: string
   let charge: string
   let payment: string
+  let late: string
 
   beforeAll(async () => {
     const all = migrations()
@@ -45,6 +46,8 @@ describe('moving the old ledger', () => {
       paid_by: 'Jane',
       applies_to_id: charge,
     })
+    // More than is still owed: the rest becomes credit.
+    late = await entry({ kind: 'PAYMENT', amount_cents: 400, applies_to_id: charge })
     await entry({ kind: 'CHARGE', description: null })
     await entry({ kind: 'CHARGE', description: ' ' })
 
@@ -57,7 +60,7 @@ describe('moving the old ledger', () => {
          g.reference, g.description AS "groupDescription"
        FROM transactions t JOIN transaction_groups g ON g.id = t.group_id`,
     )
-    expect(rows).toHaveLength(4)
+    expect(rows).toHaveLength(5)
     expect(rows.find(({ id }) => id === charge)).toMatchObject({
       group: charge,
       transactee_type: 'UNIT',
@@ -81,8 +84,18 @@ describe('moving the old ledger', () => {
       reference: '1001',
       method: 'CHECK',
       paid_by: 'Jane',
-      applies_to_id: charge,
     })
+  })
+
+  it('matches each payment to its charge, up to what was still owed', async () => {
+    expect(
+      await sql(
+        'SELECT payment_id, charge_id, amount_cents FROM payment_matches ORDER BY amount_cents',
+      ),
+    ).toEqual([
+      { payment_id: payment, charge_id: charge, amount_cents: 200 },
+      { payment_id: late, charge_id: charge, amount_cents: 300 },
+    ])
   })
 
   it('names charges that had no description, and fills in the totals', async () => {
@@ -90,14 +103,14 @@ describe('moving the old ledger', () => {
       await sql("SELECT count(*)::int AS count FROM transactions WHERE description = 'Charge'"),
     ).toEqual([{ count: 2 }])
     expect(await sql('SELECT charged_cents, paid_cents FROM units')).toEqual([
-      { charged_cents: 1500, paid_cents: 200 },
+      { charged_cents: 1500, paid_cents: 600 },
     ])
   })
 
   it('numbers the groups by date, and goes on from there', async () => {
     await insert('transaction_groups', { date: '2027-01-01', description: 'New' })
     const rows = await sql('SELECT id, number FROM transaction_groups ORDER BY number')
-    expect(rows.map(({ number }) => number as number)).toEqual([1, 2, 3, 4, 5])
+    expect(rows.map(({ number }) => number as number)).toEqual([1, 2, 3, 4, 5, 6])
     expect(rows[0]?.id).toBe(payment)
   })
 

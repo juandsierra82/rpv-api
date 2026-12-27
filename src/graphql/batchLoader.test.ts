@@ -83,7 +83,10 @@ describe('the record loaders', () => {
       { transacteeType: 'PROJECT', transacteeId: { in: ['x'] } },
     ]) {
       expect(prisma.transaction.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where, include: { group: true } }),
+        expect.objectContaining({
+          where,
+          include: { group: { include: { reversedBy: { select: { id: true } } } } },
+        }),
       )
     }
   })

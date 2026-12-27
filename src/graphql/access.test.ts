@@ -33,6 +33,7 @@ describe('createAccess', () => {
   it('a resident reads the units they own or live in, and only their own person', async () => {
     const { prisma, access } = setup(resident)
     expect(access.readsEverything).toBe(false)
+    expect(access.isAdmin).toBe(false)
     await expect(access.canReadUnit('u-owned')).resolves.toBe(true)
     await expect(access.canReadUnit('u-lived')).resolves.toBe(true)
     await expect(access.canReadUnit('u-other')).resolves.toBe(false)
@@ -72,6 +73,7 @@ describe('createAccess', () => {
   it('an admin reads everything without any lookup', async () => {
     const { prisma, access } = setup(admin)
     expect(access.readsEverything).toBe(true)
+    expect(access.isAdmin).toBe(true)
     await expect(access.canReadUnit('u-other')).resolves.toBe(true)
     expect(access.canReadPerson('p2')).toBe(true)
     expect(() => {
@@ -85,6 +87,7 @@ describe('createAccess', () => {
 
   it('a sign-in link guest reads everything but is not an admin account', async () => {
     const { access } = setup(guest)
+    expect(access.isAdmin).toBe(false)
     await expect(access.canReadUnit('u-other')).resolves.toBe(true)
     expect(() => {
       access.requireAdmin()

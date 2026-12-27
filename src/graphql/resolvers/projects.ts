@@ -1,9 +1,6 @@
-import type {
-  Prisma,
-  PrismaClient,
-  Project as ProjectModel,
-} from '../../generated/prisma/client.ts'
+import type { Prisma, PrismaClient } from '../../generated/prisma/client.ts'
 import {
+  blockingWorkflow,
   childrenOf,
   completionProblem,
   isReady,
@@ -45,7 +42,10 @@ type Tx = Prisma.TransactionClient
 export const projectOrder = [{ projectedStartDate: 'desc' }, { name: 'asc' }] as const
 
 /** Prisma batches this lookup, so a list of projects loads all its workflows, steps and links at once. */
-const workflowsOf = async (project: ProjectModel, prisma: PrismaClient): Promise<WorkflowGraph[]> =>
+const workflowsOf = async (
+  project: { id: string },
+  prisma: PrismaClient,
+): Promise<WorkflowGraph[]> =>
   orderWorkflows(
     (await prisma.project
       .findUnique({ where: { id: project.id } })
@@ -143,6 +143,19 @@ const relinkChild = (tx: Tx, projectId: string, parentId: string | null, newPare
     where: { projectId, parentId, id: { not: newParentId } },
     data: { parentId: newParentId },
   })
+
+/** Before a workflow leaves its place: the next one follows the one before, required only if both were. */
+async function closeGap(tx: Tx, workflows: WorkflowGraph[], leaving: WorkflowGraph) {
+  const child = workflows.find((other) => other.parentId === leaving.id)
+  if (!child) return
+  await tx.workflow.update({
+    where: { id: child.id },
+    data: {
+      parentId: leaving.parentId,
+      parentRequired: child.parentRequired && (leaving.parentRequired || !leaving.parentId),
+    },
+  })
+}
 
 function checkWorkflowParent(workflows: WorkflowGraph[], parentId: string | null) {
   if (parentId && !workflows.some((workflow) => workflow.id === parentId)) {
@@ -268,7 +281,10 @@ export const projectMutations: MutationResolvers = {
     )
     return findWorkflow(workflows, id)
   },
-  moveWorkflow: async (_parent, { id, parentId = null }, { prisma }) => {
+  moveWorkflow: async (_parent, { id, parentId }, { prisma }) => {
+    if (parentId === undefined) {
+      throw badUserInput('Give the parentId it comes after, or null to make it the first one.')
+    }
     const { workflows } = await changeProject(
       prisma,
       projectOfWorkflow(id, notFound),
@@ -277,10 +293,7 @@ export const projectMutations: MutationResolvers = {
         checkWorkflowParent(all, parentId)
         if (parentId === id) throw badUserInput('A workflow cannot follow itself.')
         if (parentId === current.parentId) return
-        await tx.workflow.updateMany({
-          where: { projectId, parentId: id },
-          data: { parentId: current.parentId },
-        })
+        await closeGap(tx, all, current)
         await tx.workflow.update({ where: { id }, data: { parentId } })
         await relinkChild(tx, projectId, parentId, id)
       },
@@ -315,18 +328,7 @@ export const projectMutations: MutationResolvers = {
       projectOfWorkflow(id, notFound),
       async (tx, all) => {
         const current = findWorkflow(all, id)
-        const child = all.find((other) => other.parentId === id)
-        if (child) {
-          await tx.workflow.update({
-            where: { id: child.id },
-            data: {
-              parentId: current.parentId,
-              parentRequired: current.parentId
-                ? child.parentRequired && current.parentRequired
-                : child.parentRequired,
-            },
-          })
-        }
+        await closeGap(tx, all, current)
         await tx.workflow.delete({ where: { id } })
         return current
       },
@@ -454,7 +456,8 @@ export const Project: ProjectResolvers = {
     (await transactionsByTransactee('PROJECT', project.id)).filter((transaction) =>
       matchesFilters(transaction, filters),
     ),
-  notes: (project, _args, { notesByRecord }) => notesByRecord('PROJECT', project.id),
+  notes: (project, _args, { notesByRecord, currentUser }) =>
+    currentUser?.isAdmin ? notesByRecord('PROJECT', project.id) : [],
   tags: async (project, _args, { prisma }) =>
     toTags(await prisma.project.findUnique({ where: { id: project.id } }).taggings(tagList)),
   fundingDirectives: async (project, _args, { prisma }) =>
@@ -464,8 +467,8 @@ export const Project: ProjectResolvers = {
         orderBy: { fundingDirective: { name: 'asc' } },
       })) ?? []
     ).map((link) => link.fundingDirective),
-  documents: async (project, { filterByStatus }, { documentsByResource }) =>
-    withStatus(await documentsByResource('PROJECT', project.id), filterByStatus),
+  documents: async (project, { type, filterByStatus }, { documentsByResource }) =>
+    withStatus(await documentsByResource('PROJECT', project.id), filterByStatus, type),
   vendorAssignments: async (project, { current }, { assignmentsByProject }) =>
     currentOnly(await assignmentsByProject(project.id), current),
   building: (project, _args, { prisma }) =>
@@ -521,7 +524,11 @@ export const WorkflowStep: WorkflowStepResolvers = {
       step.id,
     ),
   isDone: (step) => step.actualEndDate !== null,
-  isReady: (step) => isReady(step.workflow, step),
+  isReady: async ({ workflow, ...step }, _args, { prisma }) => {
+    if (!isReady(workflow, step)) return false
+    if (!workflow.parentId || !workflow.parentRequired) return true
+    return !blockingWorkflow(workflow, await workflowsOf({ id: workflow.projectId }, prisma))
+  },
   waitingOn: (step) => waitingOn(step.workflow, step).map(withWorkflow(step.workflow)),
   parents: ({ workflow, ...step }) =>
     parentsOf(workflow, step).map((link) => ({ ...link, step: withWorkflow(workflow)(link.step) })),

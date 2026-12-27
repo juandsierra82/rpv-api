@@ -23,7 +23,7 @@ erDiagram
   TransactionGroup ||--|{ Transaction : contains
   TransactionGroup |o--o| TransactionGroup : reverses
   User |o--o{ TransactionGroup : entered
-  Transaction |o--o{ Transaction : "applies to"
+  Transaction ||--o{ PaymentMatch : "payment covers charge"
   Vendor |o--o{ Transaction : "billed or paid"
   FundingDirective |o--o{ Transaction : "belongs to"
   FundingDirective ||--o{ ProjectFunding : funds
@@ -162,9 +162,15 @@ One charge or payment of a unit or a project: a single ledger for both. A projec
 | `person_id` | uuid? | e.g. the resident a fine is for; `SetNull` |
 | `paid_by` | text? | free text, since the payer may not be in the system |
 | `method` | `CHECK` / `ACH` / `CARD` / `OTHER`? | |
-| `applies_to_id` | uuid? | the charge a payment pays, of the same unit or project |
 
 **Stored totals:** triggers add every transaction to its unit or project, its vendor and its directive. The transactions are the truth and the totals a copy.
+
+### PaymentMatch (`payment_matches`)
+How much of a payment covers a charge: `payment_id` (`Cascade`), `charge_id` (`NoAction`), `amount_cents`. One row per pair.
+
+- A payment can cover several charges, and a charge can be paid by several payments. What a payment has left is credit.
+- Not locked with the groups: a payment made ahead can be matched later, even after both were sent to the accountant. Matches change no amounts or totals.
+- Reversing a group deletes the matches of its transactions, so a payment on a wrong charge becomes credit and can be matched to the right one. Deleting the reversal doesn't bring them back.
 
 ### FundingDirective (`funding_directives`)
 Where money comes from: a special assessment, a budget, reserves.
@@ -264,7 +270,7 @@ A part of a project. A project's workflows form **one line**: each follows at mo
 | `description` | text? | |
 | `projected_start_date`, `projected_end_date` | date? | |
 | `actual_start_date`, `actual_end_date` | date? | `actual_end_date` set = completed |
-| `archived_at` | timestamp? | hidden from lists by default; keeps its place, but no longer holds back the next workflow |
+| `archived_at` | timestamp? | hidden from lists by default; keeps its place. The next workflow no longer waits for it, but still waits for what it required |
 
 ### WorkflowStep (`workflow_steps`)
 - Fields: `workflow_id` (deleted with the workflow), `name` (**unique per workflow**), `description?`, `projected_start_date?`, `projected_end_date?`, `actual_start_date?`, `actual_end_date?` (set = done), `sort_order` (among steps side by side).
@@ -323,7 +329,7 @@ A note an admin wrote on a record. A record can have many; each note is on exact
 - Fields: `notable_type` (`PROJECT`), `notable_id`, `user_id` (who wrote it), `body`. All required.
 - No foreign key to the record, so triggers check it exists and delete its notes with it. Another model needs an enum value, a case in `notes_check` and a delete trigger.
 - An account that wrote notes can't be deleted (`Restrict`).
-- Any signed-in user can read notes; admins write them.
+- Only admins read and write notes.
 
 ### User (`users`)
 A sign-in account. A person can sign in only if their email has a row here.
@@ -367,7 +373,7 @@ A file in the bucket or an outside link.
 |---|---|---|
 | `namespace_prefix` | text | a folder path of lowercase slugs, e.g. `bylaws/amendments` (checked) |
 | `kind` | `FILE` / `LINK` | how it's stored |
-| `type` | `GENERAL` / `MINUTE` / `FINANCIAL` / `LEGAL` / `NOTICE` / `OFFICIAL` | what it is; default `GENERAL` |
+| `type` | `GENERAL` / `MINUTE` / `FINANCIAL` / `LEGAL` / `NOTICE` / `OFFICIAL` / `INVOICE` | what it is; default `GENERAL` |
 | `title`, `description` | text, text? | |
 | `url` | text | `/files/...` for stored files, a full URL for links |
 | `sort_order` | int | |
@@ -384,7 +390,7 @@ A file in the bucket or an outside link.
 
 **Owners:**
 - **No foreign key:** `resource_id` points to a different table depending on `resource_type`. The API checks the owner exists, and refuses to delete an owner that still has documents.
-- **Who can read:** unit and person documents are private to admins and that unit's or person's own account. Transaction group documents are for admins and guests; a transaction's documents follow the transaction (a unit's are private). All others are open to any signed-in user.
+- **Who can read:** unit and person documents are private to admins and that unit's or person's own account. Transaction group documents are for admins and guests; a transaction's documents follow the transaction (a unit's are private). Documents of type `INVOICE` are for admin accounts only, whatever they belong to. All others are open to any signed-in user.
 
 ### DocumentSection (`document_sections`)
 A link to part of a document, e.g. one section of a statute.
@@ -408,7 +414,7 @@ A link to part of a document, e.g. one section of a statute.
 | `VendorCredentialType` | `LICENSE`, `CERTIFICATION`, `INSURANCE`, `OTHER` |
 | `DocumentKind` | `FILE`, `LINK` |
 | `DocumentResourceType` | `UNIT`, `PERSON`, `BUILDING`, `COMMITTEE`, `PROJECT`, `VENDOR`, `TRANSACTION_GROUP`, `TRANSACTION` |
-| `DocumentType` | `GENERAL`, `MINUTE`, `FINANCIAL`, `LEGAL`, `NOTICE`, `OFFICIAL` |
+| `DocumentType` | `GENERAL`, `MINUTE`, `FINANCIAL`, `LEGAL`, `NOTICE`, `OFFICIAL`, `INVOICE` |
 
 **GraphQL-only enums,** not stored:
 - `PersonStatus`, `DocumentStatus`, `WorkflowStatus` and `VendorStatus`: `ACTIVE`, `ARCHIVED`, `ALL`, list filters
@@ -438,7 +444,7 @@ Added by hand to `0_init` and `projects_vendors_ledger`, because Prisma can't de
 | exactly one of the record columns is set, one row per due date | `completions` |
 | the text isn't blank; the record exists, and its notes are deleted with it (triggers) | `notes` |
 | the unit or project exists, and can't be deleted while it has transactions (triggers) | `transactions`, `units`, `projects` |
-| a payment applies only to a charge of the same unit or project (trigger) | `transactions` |
+| a payment is matched only to a charge of the same unit or project, neither reversed, and never for more than either amount; a matched one can't be moved or lowered below it (triggers) | `payment_matches`, `transactions` |
 | amounts are negative in a reversing group and positive elsewhere (trigger) | `transactions` |
 | a charge has a description | `transactions` |
 | only projects' transactions have a vendor | `transactions` |
@@ -496,10 +502,12 @@ Added by hand to `0_init` and `projects_vendors_ledger`, because Prisma can't de
 | `Committee.isActive`, `CommitteeMember.isCurrent` | today against the dates |
 | `board`, `BoardMember` | the current BOARD committee's seats, flattened for display |
 | `Project.isOngoing` | no `projected_end_date` |
-| `Transaction.paidCents`, `Transaction.balanceCents` | charges only: the payments that apply to it, and what is still owed; null on payments and reversals |
+| `Transaction.paidCents`, `Transaction.balanceCents` | charges only: what is matched to it, and what is still owed (0 once reversed); null on payments and reversals |
+| `Transaction.unmatchedCents` | payments only: what covers no charge yet |
 | `Project.percentComplete`, `Workflow.percentComplete` | done steps ÷ all steps (a project leaves out archived workflows) |
-| `Project.currentWorkflow`, `currentSteps` | the first active workflow with a pending step; the steps that can be done now, also in later workflows that don't have to wait (`parent_required`) |
-| `WorkflowStep.isReady`, `waitingOn`, `Workflow.currentSteps` | the steps' links and actual end dates |
+| `Project.currentWorkflow`, `currentSteps` | the first active workflow that isn't finished and doesn't have to wait (finished: completed, or all its steps done; one without steps only once completed); the steps that can be done now, also in later workflows that don't have to wait (`parent_required`) |
+| `WorkflowStep.isReady` | its required parents are done, and its workflow doesn't have to wait |
+| `WorkflowStep.waitingOn`, `Workflow.currentSteps` | the steps' links and actual end dates, only within the workflow |
 | `Document.url` | a full URL on the API for stored files |
 
 ## Changing the model

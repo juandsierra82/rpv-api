@@ -35,6 +35,7 @@ export function mockPrisma() {
     unitResident: mockModel(),
     transaction: mockModel(),
     transactionGroup: mockModel(),
+    paymentMatch: mockModel(),
     fundingDirective: mockModel(),
     project: mockModel(),
     projectFunding: mockModel(),
@@ -80,6 +81,7 @@ export function mockRelation(model: MockModel, relation: string, rows: unknown):
 export function allowAll(): Access {
   return {
     readsEverything: true,
+    isAdmin: true,
     requireAdmin: vi.fn(),
     requireAdminAccount: vi.fn(),
     canReadUnit: vi.fn().mockResolvedValue(true),
@@ -94,6 +96,7 @@ export function denyAll(): Access {
   }
   return {
     readsEverything: false,
+    isAdmin: false,
     requireAdmin: vi.fn(deny),
     requireAdminAccount: vi.fn(deny),
     canReadUnit: vi.fn().mockResolvedValue(false),

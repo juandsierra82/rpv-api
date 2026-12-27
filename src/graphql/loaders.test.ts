@@ -37,7 +37,7 @@ it('transactions load in one query per type, and a unit never gets those of a pr
   expect(prisma.transaction.findMany).toHaveBeenCalledWith(
     expect.objectContaining({
       where: { transacteeType: 'UNIT', transacteeId: { in: ['x1', 'x2'] } },
-      include: { group: true },
+      include: { group: { include: { reversedBy: { select: { id: true } } } } },
     }),
   )
 })

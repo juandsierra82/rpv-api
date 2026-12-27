@@ -31,7 +31,7 @@ The building manages itself and needs to track its projects: the work, who does 
 - Every transaction belongs to a numbered group. A group sent to the accountant is locked; a mistake is corrected with a reversing group.
 - Totals are stored and kept up to date by database triggers.
 - **Notes:** a project has many notes, in their own table, `notes`: `notable_type` + `notable_id` (projects only for now), `user_id` (the author, required), `body`, timestamps. The API sets the author to the caller. Any admin can edit or delete a note.
-- `Project.notes` is newest first, and any signed-in user can read it. Deleting a project deletes its notes. An account that wrote notes can't be deleted.
+- `Project.notes` is newest first, and only admins can read it; it's empty for everyone else. Deleting a project deletes its notes. An account that wrote notes can't be deleted.
 - `category` of a transaction stays optional and can be left blank for now. Projects have no category; they have [tags](tags.md).
 
 ## Model
@@ -45,7 +45,7 @@ Every table also has a UUID `id`, `created_at` and `updated_at`. Business dates 
 - **`funding_directives`**: `name`, `amount_cents` (> 0), `description?`, and the totals `unit_charged_cents`, `unit_paid_cents`, `project_charged_cents`, `project_paid_cents`
 - **`project_funding`**: `project_id`, `funding_directive_id`; unique pair
 - **`transaction_groups`**: `number` (unique, assigned by the database; gaps are possible), `date`, `year` (generated from `date`), `description`, `reference?` (e.g. a check number), `created_by_id?` (user), `sent_to_accountant_at?`, `reverses_group_id?` (unique)
-- **`transactions`** (today's `unit_transactions`, renamed): `group_id`, `transactee_type` (UNIT, PROJECT), `transactee_id`, `kind` (CHARGE, PAYMENT), `sort_order`, `category?`, `amount_cents`, `vendor_id?`, `funding_directive_id?`, `due_date?`, `description?`, `notes?`, `person_id?`, `paid_by?`, `method?`, `applies_to_id?`. `date`, `year` and `reference` move to the group.
+- **`transactions`** (today's `unit_transactions`, renamed): `group_id`, `transactee_type` (UNIT, PROJECT), `transactee_id`, `kind` (CHARGE, PAYMENT), `sort_order`, `category?`, `amount_cents`, `vendor_id?`, `funding_directive_id?`, `due_date?`, `description?`, `notes?`, `person_id?`, `paid_by?`, `method?`. `date`, `year` and `reference` move to the group.
 - **`units`** and **`vendors`** also get `charged_cents`, `paid_cents`
 
 **Example,** one check covering two of the roof's charges, paid from two directives:
@@ -60,7 +60,7 @@ Every table also has a UUID `id`, `created_at` and `updated_at`. Business dates 
 - No circles, one line of workflows, one starting step, end dates not before start dates (projected and actual each).
 - A transaction's unit or project exists, and can't be deleted while it has transactions; nor can its vendor or directive.
 - A charge needs a description (what it's for); a payment doesn't.
-- A payment applies only to a charge of the same unit or project. A charge with payments can't be deleted.
+- **`payment_matches`:** `payment_id`, `charge_id`, `amount_cents`. A payment covers one or more charges of the same unit or project, never for more than either amount. It can change after the groups are sent; the rest of a payment is credit. Reversing either side removes the match. A charge with payments can't be deleted.
 - Unit transactions have no vendor.
 - `amount_cents` is positive, except in a reversing group, where it's negative. A reversal then lowers the original total instead of counting as a payment.
 - Once a group is sent, it and its transactions can't be changed or deleted, and the mark can't be removed. Links to a deleted person or user are still cleared.
@@ -138,8 +138,8 @@ type Transaction {
   person: Person
   paidBy: String
   method: PaymentMethod
-  appliesTo: Transaction
-  appliedBy: [Transaction!]!
+  matches: [PaymentMatch!]!
+  unmatchedCents: Int
   "Null unless the caller sees everything."
   group: TransactionGroup
 }
@@ -238,10 +238,49 @@ type Mutation {
   markTransactionGroupsSent(ids: [ID!]!): [TransactionGroup!]!
   "Adds a group with the same transactions as negative amounts."
   reverseTransactionGroup(id: ID!, date: Date!, description: String): TransactionGroup!
+  "Replaces which charges a payment covers. Also works once sent."
+  setPaymentMatches(paymentId: ID!, matches: [PaymentMatchInput!]!): Transaction!
 }
 ```
 
 **Removed:** `UnitTransaction`, `unitTransaction(id)` and `create/update/deleteUnitTransaction`. The website doesn't use them.
+
+## For the website: a project's Transactions section
+What the user asked for (2026-12-27). The API has all of it; the website part isn't built.
+
+- **Add charge** and **Add payment** instead of "Add bill". Each is added on its own: a payment doesn't have to start from a bill.
+  - Both use `createTransactionGroup` with one transaction: `transacteeType: PROJECT`, `transacteeId`, `kind: CHARGE` or `PAYMENT`, `amountCents`, `vendorId?`. `description` is required on charges, optional on payments; the group always needs one.
+  - A payment can pick a charge of the project (`appliesToId`), and then takes its vendor. Without one it's saved as credit: it counts in the project's `paidCents` but in no bill's. A payment above what a charge owes is fine too; the rest is credit.
+  - List both: `transactions { kind amountCents description vendor { name } group { date } paidCents balanceCents unmatchedCents }`. Today the page only loads `kind: CHARGE`, so a payment on its own wouldn't show. Leave out negative amounts (reversals).
+  - To match a payment later: `setPaymentMatches(paymentId, matches: [{ chargeId, amountCents }])`.
+- **Add invoices**, in the same section: drop files or a folder, like the other documents.
+  - Same `createDocumentUpload` and `createDocument`, with `type: INVOICE`, `resourceType: PROJECT`, `resourceId`. No type picker needed there.
+  - List them with `documents(type: INVOICE)`. Without `type`, `Project.documents` still includes invoices, so the Documents section should leave them out, or they show twice.
+  - Only admins see invoices, so show this part only to them. For anyone else `documents` leaves invoices out and their files answer 403.
+  - `INVOICE` is a new `DocumentType`: run codegen and add its label to `DOCUMENT_TYPE_LABELS`.
+  - An invoice can also belong to one charge: `resourceType: TRANSACTION` with the charge's id, read from `Transaction.documents`. It isn't in the project's list then.
+
+## For the website: workflows (changed 2026-12-27)
+- `WorkflowStep.isReady` is now false while its workflow waits for another, so `StepGraph.tsx` no longer has to check that itself (`isOpen`). `waitingOn` can then be empty.
+- A workflow without steps isn't finished until it's completed (`actualEndDate`). It can be the `currentWorkflow`, with no `currentSteps`, and the next one waits for it if required.
+- An archived workflow passes on what it required: the one after it waits for the one before.
+- `moveWorkflow` needs `parentId`, `null` for first place; without it: BAD_USER_INPUT. The next workflow keeps "required" only if both links were, so reload the project's workflows after a move.
+- Very big queries are refused (`src/limits.ts`). All of the website's fit; the biggest, `Projects`, is at 40% of the limit.
+
+## For the website: removing, undo and reset while editing the plan
+What the user asked for (2026-12-27): removing a step was too easy, with no warning and no way back. The API needs no change: edits stay a draft in `WorkflowLine.tsx` until Save.
+
+- **Warning on remove:** removing a saved step or workflow asks first (`ConfirmDialog`, `tone="danger"`), from every remove button: `StepGraph.tsx` (the square and its card, also on phones) and `WorkflowItem.tsx`.
+  - Name the item, and say what goes with it: a workflow's steps, and the done dates and vendor assignments of each.
+  - Say it's only removed for good after Save, and can be undone until then.
+  - No warning for a blank new item that closes by itself (`isBlank`).
+- **Undo:** takes back the last change, one at a time, back to where editing started. It covers every edit: add, remove, move, link, text and dates.
+  - Keep the earlier drafts in a list beside `draft`. All changes go through `setDraft` (`update`, `add`, `remove`, `move`), so one wrapper can record them. Typing in one field counts as one change, and a blank item that closes by itself as none.
+  - Undoing a removal brings back the step with its links, place and dates. It keeps its id, so Save sees no change.
+  - Announce it for screen readers, e.g. "Restored Pull the permit".
+- **Reset:** puts everything back as it was when editing started, and stays in edit mode. Ask first, since it drops every change. Undo and Reset are disabled when there's nothing to undo.
+- **Cancel** also drops everything without a word today: ask when there are changes.
+- **After Save** it's final: the API deletes steps and workflows for good, so the dialog's "This can't be undone" stays. Clear the undo list once saved. If saving fails halfway, clear it too: some changes are saved by then, and new items have new ids.
 
 ## How it works
 - `src/projects/workflowGraph.ts`: order, links and completion rules, as plain functions. `src/graphql/resolvers/projects.ts`: the resolvers. Every workflow or step change locks the project row, then checks the rules on the result.
@@ -262,6 +301,6 @@ type Mutation {
 - **Unit tests:** updated for the new ledger, and all pass. Projects, workflows, steps, vendors, funding, tags and notes have their own. They use a fake database, so the migration's triggers and checks aren't covered by them.
 
 ## Later
-- **Visibility:** decide who can see what, and enforce it in the API. For now any signed-in user can read projects with their notes (and each note's author, email included), projects' transactions, funding, vendors (their notes too) and tag names. Only admins change them.
+- **Visibility:** decide who can see what, and enforce it in the API. For now any signed-in user can read projects, their documents and transactions, funding, vendors (their notes too) and tag names. Only admins change them. Project notes and invoices are already admin-only.
 - **Budgets** are handled separately. For now a project only sends what was charged, paid and is still owed.
 - The accountant export, the website, the real projects and vendors (only fake ones exist, in `seeds/sample-projects.json`), the deploy.

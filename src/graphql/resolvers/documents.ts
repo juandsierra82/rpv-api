@@ -6,7 +6,7 @@ import type {
   PrismaClient,
 } from '../../generated/prisma/client.ts'
 import type { Access } from '../access.ts'
-import { documentOrder } from '../documentsByResource.ts'
+import { documentOrder, readableTypes } from '../documentsByResource.ts'
 import { badUserInput, conflict, forbidden, notFound, notNull } from '../errors.ts'
 import type { FileStorage } from '../../fileStore.ts'
 import type {
@@ -129,8 +129,14 @@ function folderName(path: string): string {
 function genericDocuments(
   path: string | null | undefined,
   status: DocumentStatus | null | undefined,
+  access: Access,
 ): Prisma.DocumentWhereInput {
-  const where = { resourceType: null, ...notDeleted, ...documentStatusWhere(status) }
+  const where = {
+    resourceType: null,
+    ...notDeleted,
+    ...documentStatusWhere(status),
+    ...readableTypes(access),
+  }
   if (path == null) return where
   checkPath(path)
   // '0' is the character right after '/', so this range is every path starting with `${path}/`
@@ -215,17 +221,21 @@ export const documentQueries: QueryResolvers = {
         type: type ?? undefined,
         ...notDeleted,
         ...documentStatusWhere(filterByStatus),
+        ...readableTypes(access),
       },
       orderBy: [...documentOrder],
     })
   },
-  documents: (_parent, { namespacePrefix, filterByStatus, tagIds }, { prisma }) =>
+  documents: (_parent, { namespacePrefix, filterByStatus, tagIds }, { prisma, access }) =>
     prisma.document.findMany({
-      where: { ...genericDocuments(namespacePrefix, filterByStatus), ...hasTags(tagIds) },
+      where: { ...genericDocuments(namespacePrefix, filterByStatus, access), ...hasTags(tagIds) },
       orderBy: [...documentOrder],
     }),
   document: async (_parent, { id }, { prisma, access }) => {
     const document = await prisma.document.findFirst({ where: { id, ...notDeleted } })
+    if (document?.type === 'INVOICE' && !access.isAdmin) {
+      throw forbidden('Only admins can see invoices.')
+    }
     if (document?.resourceType && document.resourceId) {
       const allowed = await canReadResource(
         prisma,
@@ -237,9 +247,9 @@ export const documentQueries: QueryResolvers = {
     }
     return document
   },
-  documentFolders: async (_parent, { namespacePrefix, filterByStatus }, { prisma }) => {
+  documentFolders: async (_parent, { namespacePrefix, filterByStatus }, { prisma, access }) => {
     const documents = await prisma.document.findMany({
-      where: genericDocuments(namespacePrefix, filterByStatus),
+      where: genericDocuments(namespacePrefix, filterByStatus, access),
       orderBy: [...documentOrder],
     })
     const folders = Map.groupBy(documents, (document) => document.namespacePrefix)

@@ -40,8 +40,11 @@ describe('fileAccess', () => {
     const { result } = await open(prisma, '/bylaws/rules%20v2.pdf', resident)
     expect(result).toBe('next')
     expect(prisma.document.findMany).toHaveBeenCalledWith({
-      where: { url: '/files/bylaws/rules v2.pdf', resourceType: { not: null } },
-      select: { resourceType: true, resourceId: true },
+      where: {
+        url: '/files/bylaws/rules v2.pdf',
+        OR: [{ resourceType: { not: null } }, { type: 'INVOICE' }],
+      },
+      select: { type: true, resourceType: true, resourceId: true },
     })
   })
 
@@ -82,6 +85,19 @@ describe('fileAccess', () => {
     const admin = { ...resident, isAdmin: true }
     expect((await open(prisma, '/invoices/roof.pdf', resident)).result).toBe(403)
     expect((await open(prisma, '/invoices/roof.pdf', admin)).result).toBe('next')
+  })
+
+  it.each([
+    ["a project's", { resourceType: 'PROJECT', resourceId: 'pr1' }],
+    ['a generic', { resourceType: null, resourceId: null }],
+  ])('serves %s invoice only to an admin, not to a guest', async (_case, resource) => {
+    const prisma = mockPrisma()
+    prisma.document.findMany.mockResolvedValue([{ type: 'INVOICE', ...resource }])
+    const path = '/documents/roof.pdf'
+    const guest = { ...resident, readsEverything: true }
+    expect((await open(prisma, path, resident)).result).toBe(403)
+    expect((await open(prisma, path, guest)).result).toBe(403)
+    expect((await open(prisma, path, { ...resident, isAdmin: true })).result).toBe('next')
   })
 
   it('403s a malformed path', async () => {

@@ -333,7 +333,10 @@ describe('Vendor and VendorCredential fields', () => {
       run(Vendor.transactions, vendor, { year: 2027 }, mockContext(prisma)),
     ).resolves.toEqual([])
     expect(transactions).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { group: { year: 2027 } }, include: { group: true } }),
+      expect.objectContaining({
+        where: { group: { year: 2027 } },
+        include: { group: { include: { reversedBy: { select: { id: true } } } } },
+      }),
     )
   })
 

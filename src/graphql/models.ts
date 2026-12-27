@@ -1,6 +1,7 @@
 import type {
   CommitteeMember,
   Note,
+  PaymentMatch,
   Person,
   Role,
   Transaction,
@@ -31,7 +32,14 @@ export type WorkflowStepParent = StepWithParents & { workflow: WorkflowGraph }
 export type VendorAssignmentParent = VendorAssignment & { vendor?: Vendor }
 
 /** A transaction as resolvers receive it: with its group, which has its number, date and reference. */
-export type TransactionParent = Transaction & { group: TransactionGroup }
+export type TransactionParent = Transaction & {
+  group: TransactionGroup & { reversedBy: { id: string } | null }
+}
+
+export type PaymentMatchParent = PaymentMatch & {
+  payment: TransactionParent
+  charge: TransactionParent
+}
 
 /** A note as resolvers receive it: always with its author. */
 export type NoteParent = Note & { user: User }

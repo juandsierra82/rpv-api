@@ -202,7 +202,7 @@ Claude runs these with `--profile rpv`, each step approved:
   - `/graphql`: 600 requests per 5 minutes.
   - `/files`: 120 per 5 minutes.
   - Opening sign-in links: 20 per 15 minutes.
-  - GraphQL queries are limited to 10 levels deep; the website's deepest is 4.
+  - GraphQL queries are limited to 10 levels deep; the website's deepest is 6. They're also limited by how much they could return (`MAX_QUERY_COST`): 100,000, and the website's biggest is 40,000.
   - Over a limit, the API answers 429 with a GraphQL-shaped `RATE_LIMITED` error.
 - **Data:** the S3 bucket is private, encrypted and HTTPS-only; the server's key works only for this bucket and can't delete backups. Secrets live only on the server.
 - **Upkeep:** automatic OS security updates, a non-root API container, nightly backups and daily snapshots, and the $17 billing alert.
