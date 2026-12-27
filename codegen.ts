@@ -21,14 +21,27 @@ const config: CodegenConfig = {
           Committee: '../../generated/prisma/client.ts#Committee as CommitteeModel',
           UnitOwner: '../../generated/prisma/client.ts#UnitOwner as UnitOwnerModel',
           UnitResident: '../../generated/prisma/client.ts#UnitResident as UnitResidentModel',
-          UnitTransaction:
-            '../../generated/prisma/client.ts#UnitTransaction as UnitTransactionModel',
+          Transaction: '../models.ts#TransactionParent',
+          TransactionGroup:
+            '../../generated/prisma/client.ts#TransactionGroup as TransactionGroupModel',
+          FundingDirective:
+            '../../generated/prisma/client.ts#FundingDirective as FundingDirectiveModel',
+          Completion: '../../generated/prisma/client.ts#Completion as CompletionModel',
+          Note: '../models.ts#NoteParent',
+          Tag: '../../generated/prisma/client.ts#Tag as TagModel',
           Announcement: '../../generated/prisma/client.ts#Announcement as AnnouncementModel',
           Document: '../../generated/prisma/client.ts#Document as DocumentModel',
           Role: '../../generated/prisma/client.ts#Role as RoleModel',
           SignInLink: '../../generated/prisma/client.ts#SignInLink as SignInLinkModel',
           CurrentUser: '../../auth/authService.ts#AuthUser',
           CommitteeMember: '../models.ts#CommitteeMemberParent',
+          Project: '../../generated/prisma/client.ts#Project as ProjectModel',
+          Workflow: '../../projects/workflowGraph.ts#WorkflowGraph',
+          WorkflowStep: '../models.ts#WorkflowStepParent',
+          Vendor: '../../generated/prisma/client.ts#Vendor as VendorModel',
+          VendorCredential:
+            '../../generated/prisma/client.ts#VendorCredential as VendorCredentialModel',
+          VendorAssignment: '../models.ts#VendorAssignmentParent',
           BoardMember: '../models.ts#CommitteeMemberParent',
           DocumentSection:
             '../../generated/prisma/client.ts#DocumentSection as DocumentSectionModel',

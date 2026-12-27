@@ -22,7 +22,10 @@ import type { PrismaClient } from './generated/prisma/client.ts'
 import { createAccess } from './graphql/access.ts'
 import type { GraphQLContext } from './graphql/context.ts'
 import { authPlugin } from './graphql/authPlugin.ts'
+import { createAssignmentsByProject } from './graphql/assignmentsByProject.ts'
 import { createDocumentsByResource } from './graphql/documentsByResource.ts'
+import { createNotesByRecord } from './graphql/notesByRecord.ts'
+import { createTransactionsByTransactee } from './graphql/transactionsByTransactee.ts'
 import { createFormatError } from './graphql/errors.ts'
 import { loggingPlugin } from './graphql/loggingPlugin.ts'
 import { schema } from './graphql/schema.ts'
@@ -113,6 +116,9 @@ export async function createApp({
           fileStorage,
           cognitoAdmin,
           documentsByResource: createDocumentsByResource(prisma),
+          assignmentsByProject: createAssignmentsByProject(prisma),
+          transactionsByTransactee: createTransactionsByTransactee(prisma),
+          notesByRecord: createNotesByRecord(prisma),
         }),
     }),
   )

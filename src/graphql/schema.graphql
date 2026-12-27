@@ -21,6 +21,12 @@ enum DocumentResourceType {
   PERSON
   BUILDING
   COMMITTEE
+  PROJECT
+  VENDOR
+  "Admins and guests only, like the group itself."
+  TRANSACTION_GROUP
+  "Follows the transaction: a unit's is private, a project's is open to signed-in users."
+  TRANSACTION
 }
 
 "What a document is about. Separate from kind (a file or a link)."
@@ -74,9 +80,9 @@ enum BalanceStatus {
 }
 
 enum TransactionKind {
-  "Money owed by the unit."
+  "Money owed: by the unit, or for the project."
   CHARGE
-  "Money paid toward the unit's balance."
+  "Money paid toward what is owed."
   PAYMENT
 }
 
@@ -179,7 +185,7 @@ type Unit {
   "Whether the unit owes money, has a credit, or is paid up. Null when balanceCents is null."
   balanceStatus: BalanceStatus
   "Ledger entries, newest first. Optionally only one year's, or only those tied to one person. Empty unless you're an admin or own or live in this unit."
-  transactions(year: Int, personId: ID): [UnitTransaction!]!
+  transactions(year: Int, personId: ID, kind: TransactionKind): [Transaction!]!
   "Documents that belong to this unit, ordered by path. Empty unless you're an admin or own or live in this unit."
   documents(filterByStatus: DocumentStatus = ACTIVE): [Document!]!
   createdAt: DateTime!
@@ -225,36 +231,112 @@ type UnitResident {
   person: Person!
 }
 
-"One entry in a unit's ledger."
-type UnitTransaction {
+"Whose balance a transaction changes."
+enum TransacteeType {
+  UNIT
+  PROJECT
+}
+
+"One charge or payment of a unit or a project. A project's line items are its charges."
+type Transaction {
   id: ID!
-  unit: Unit!
+  transacteeType: TransacteeType!
+  "Set when transacteeType is UNIT."
+  unit: Unit
+  "Set when transacteeType is PROJECT."
+  project: Project
+  "The number of its group, e.g. for talking about it with the accountant."
+  number: Int!
+  "When the charge was posted or the payment made. From the group, like year and reference."
+  date: Date!
+  year: Int!
+  "Check number or other reference."
+  reference: String
   kind: TransactionKind!
   category: TransactionCategory
-  "Always positive; kind says whether it adds to or reduces the balance."
+  "Positive; negative only in a reversing group."
   amountCents: Int!
   "The amount as it counts toward the balance: positive for a charge, negative for a payment."
   signedAmountCents: Int!
-  "When the charge was posted or the payment received."
-  date: Date!
+  "Charges only: what was paid on it so far. Counts only payments that apply to it (appliesTo)."
+  paidCents: Int
+  "Charges only: what is still owed on it. 0: paid or cancelled; negative: overpaid."
+  balanceCents: Int
+  "Projects only: who billed or was paid."
+  vendor: Vendor
+  "What the money belongs to, e.g. a special assessment."
+  fundingDirective: FundingDirective
   "Charges only."
   dueDate: Date
+  "What it is for, e.g. \"Roof inspection\". Always set on a charge."
   description: String
   notes: String
-  "Year of date, computed by the database."
-  year: Int!
-  "The person the entry is tied to, e.g. who is responsible for a violation fine. The unit still owes it."
+  "The person it is tied to, e.g. who is responsible for a violation fine. The unit still owes it."
   person: Person
   "Payments only: who paid, as plain text (the payer may not be in the system)."
   paidBy: String
   "Payments only."
   method: PaymentMethod
-  "Payments only: check number or other reference."
+  "The charge this one pays (or, in a reversing group, cancels)."
+  appliesTo: Transaction
+  "Transactions that apply to this charge, e.g. its payments."
+  appliedBy: [Transaction!]!
+  "Null unless you're an admin or a guest."
+  group: TransactionGroup
+  "By name."
+  tags: [Tag!]!
+  "Its own documents. The ones of the whole check or bill are on its group."
+  documents(filterByStatus: DocumentStatus = ACTIVE): [Document!]!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"Transactions that happened together, e.g. one check or one bill. Admins and guests only."
+type TransactionGroup {
+  id: ID!
+  "Assigned when created. Gaps are possible."
+  number: Int!
+  date: Date!
+  year: Int!
+  description: String!
+  "Check number or other reference."
   reference: String
-  "The entry this one applies to, e.g. the charge a payment pays."
-  appliesTo: UnitTransaction
-  "Entries that apply to this one, e.g. the payments made toward a charge."
-  appliedBy: [UnitTransaction!]!
+  "Its charges added up."
+  chargedCents: Int!
+  "Its payments added up."
+  paidCents: Int!
+  transactions: [Transaction!]!
+  "Null when the account was deleted."
+  createdBy: User
+  "When it was sent to the accountant; null until then. A sent group can't change: reverse it instead."
+  sentToAccountantAt: DateTime
+  "The group this one cancels."
+  reverses: TransactionGroup
+  "The group that cancels this one."
+  reversedBy: TransactionGroup
+  documents(filterByStatus: DocumentStatus = ACTIVE): [Document!]!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"Where money comes from: a special assessment, a budget, reserves."
+type FundingDirective {
+  id: ID!
+  name: String!
+  amountCents: Int!
+  description: String
+  "The projects it pays for, by name."
+  projects: [Project!]!
+  "Charged to units."
+  unitChargedCents: Int!
+  "Collected from units."
+  unitPaidCents: Int!
+  "Billed to projects."
+  projectChargedCents: Int!
+  "Spent on projects."
+  projectPaidCents: Int!
+  "Newest first. Leaves out units whose ledger you can't see."
+  transactions(year: Int, kind: TransactionKind): [Transaction!]!
   createdAt: DateTime!
   updatedAt: DateTime!
 }
@@ -275,7 +357,7 @@ type Role {
   sortOrder: Int!
 }
 
-"A condominium building, with its units and committees."
+"A condominium building, with its units, committees and projects."
 type Building {
   id: ID!
   name: String!
@@ -292,8 +374,228 @@ type Building {
   committees(type: CommitteeType): [Committee!]!
   "The current committee of a type: the latest started on or before asOf (default today), else the next upcoming one."
   committee(type: CommitteeType!, asOf: Date): Committee
+  "The building's projects, latest projectedStartDate first (projects without one come first), then by name."
+  projects: [Project!]!
   "The building's documents, ordered by path and sortOrder; optionally one type."
   documents(type: DocumentType, filterByStatus: DocumentStatus = ACTIVE): [Document!]!
+}
+
+enum ProjectStatus {
+  PENDING
+  ACTIVE
+  COMPLETED
+  CLOSED
+  CANCELLED
+}
+
+"A building project, e.g. a roof replacement. Its work is split into workflows."
+type Project {
+  id: ID!
+  "Used in the website's URL, e.g. \"roof-replacement\". Unique."
+  slug: String!
+  name: String!
+  summary: String!
+  "Set by admins; nothing changes it automatically."
+  status: ProjectStatus!
+  projectedStartDate: Date
+  projectedEndDate: Date
+  "True without a projectedEndDate, e.g. landscaping."
+  isOngoing: Boolean!
+  actualStartDate: Date
+  actualEndDate: Date
+  "When it repeats; null when it doesn't."
+  schedule: Schedule
+  "The oldest due date not done yet. In the past: it's late. Null when it doesn't repeat, has ended (actualEndDate), or has none left before projectedEndDate."
+  nextDueDate: Date
+  "The due dates done so far, latest first."
+  completions: [Completion!]!
+  building: Building!
+  "From first to last. Workflows form one line: each follows at most one other. By default only active ones; ARCHIVED lists only archived ones, ALL both."
+  workflows(filterByStatus: WorkflowStatus = ACTIVE): [Workflow!]!
+  "Percent of the active (not archived) workflows' steps that are done, 0–100; 0 without steps."
+  percentComplete: Int!
+  "At every level: the project, its workflows and their steps."
+  vendorAssignments(current: Boolean = true): [VendorAssignment!]!
+  "What pays for the project, by name."
+  fundingDirectives: [FundingDirective!]!
+  "Everything charged so far, in cents."
+  chargedCents: Int!
+  "Everything paid so far, in cents."
+  paidCents: Int!
+  "Charged minus paid: what is still owed."
+  balanceCents: Int!
+  "Newest first."
+  transactions(year: Int, kind: TransactionKind): [Transaction!]!
+  documents(filterByStatus: DocumentStatus = ACTIVE): [Document!]!
+  "By name."
+  tags: [Tag!]!
+  "Newest first."
+  notes: [Note!]!
+}
+
+"Which workflows a list includes, by archive status."
+enum WorkflowStatus {
+  ACTIVE
+  ARCHIVED
+  ALL
+}
+
+"A part of a project, made of steps."
+type Workflow {
+  id: ID!
+  "Unique within the project."
+  name: String!
+  description: String
+  projectedStartDate: Date
+  projectedEndDate: Date
+  actualStartDate: Date
+  "When the workflow was completed; null while it isn't."
+  actualEndDate: Date
+  "When it repeats; null when it doesn't."
+  schedule: Schedule
+  "The oldest due date not done yet. In the past: it's late. Null when it doesn't repeat, has ended (actualEndDate), or has none left before projectedEndDate."
+  nextDueDate: Date
+  "The due dates done so far, latest first."
+  completions: [Completion!]!
+  isCompleted: Boolean!
+  "When the workflow was archived; null while active."
+  archivedAt: DateTime
+  project: Project!
+  "The workflow before this one, even if it's archived (see its archivedAt); null for the project's first."
+  parent: Workflow
+  "True when this workflow can't be completed until its parent is. An archived parent doesn't count, and steps are never held back."
+  parentRequired: Boolean!
+  "Percent of the steps that are done, 0–100; 0 without steps."
+  percentComplete: Int!
+  "Parents before children; steps side by side by sortOrder, then name."
+  steps: [WorkflowStep!]!
+  "The pending steps that can be done now (isReady). Can be several, one per branch."
+  currentSteps: [WorkflowStep!]!
+  "The workflow and its steps."
+  vendorAssignments(current: Boolean = true): [VendorAssignment!]!
+}
+
+"A step of a workflow. It can follow several steps and be followed by several."
+type WorkflowStep {
+  id: ID!
+  "Unique within the workflow."
+  name: String!
+  description: String
+  projectedStartDate: Date
+  projectedEndDate: Date
+  actualStartDate: Date
+  "When the step was done; null while pending."
+  actualEndDate: Date
+  "When it repeats; null when it doesn't."
+  schedule: Schedule
+  "The oldest due date not done yet. In the past: it's late. Null when it doesn't repeat, has ended (actualEndDate), or has none left before projectedEndDate."
+  nextDueDate: Date
+  "The due dates done so far, latest first."
+  completions: [Completion!]!
+  isDone: Boolean!
+  "True for a pending step whose required parents are all done."
+  isReady: Boolean!
+  "The required parents that are still pending."
+  waitingOn: [WorkflowStep!]!
+  "Admin/editing field. Order among steps side by side."
+  sortOrder: Int!
+  workflow: Workflow!
+  "The steps before this one; empty for the workflow's starting step."
+  parents: [WorkflowStepLink!]!
+  "The steps after this one."
+  children: [WorkflowStepLink!]!
+  "This step only."
+  vendorAssignments(current: Boolean = true): [VendorAssignment!]!
+}
+
+"A parent or child of a step."
+type WorkflowStepLink {
+  step: WorkflowStep!
+  "True when the later step can't be done until the earlier one is."
+  isRequired: Boolean!
+}
+
+"Which vendors a list includes, by archive status."
+enum VendorStatus {
+  ACTIVE
+  ARCHIVED
+  ALL
+}
+
+enum VendorCredentialType {
+  LICENSE
+  CERTIFICATION
+  INSURANCE
+  OTHER
+}
+
+"A company or person the building works with."
+type Vendor {
+  id: ID!
+  name: String!
+  contactName: String
+  email: String
+  phone: String
+  website: String
+  street: String
+  city: String
+  state: String
+  zip: String
+  notes: String
+  "Null while active."
+  archivedAt: DateTime
+  "Soonest expiry first; ones without an expiry date last."
+  credentials(type: VendorCredentialType): [VendorCredential!]!
+  "The vendor's work, newest first. current: true leaves out ended assignments."
+  assignments(current: Boolean = false): [VendorAssignment!]!
+  "Everything charged so far, in cents."
+  chargedCents: Int!
+  "Everything paid so far, in cents."
+  paidCents: Int!
+  "Charged minus paid: what is still owed."
+  balanceCents: Int!
+  "Newest first."
+  transactions(year: Int, kind: TransactionKind): [Transaction!]!
+  documents(filterByStatus: DocumentStatus = ACTIVE): [Document!]!
+  "By name."
+  tags: [Tag!]!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"A license, certification or insurance policy."
+type VendorCredential {
+  id: ID!
+  type: VendorCredentialType!
+  "E.g. \"General liability\"."
+  name: String!
+  issuer: String
+  "License or policy number."
+  number: String
+  issuedDate: Date
+  expiresDate: Date
+  "True once expiresDate has passed; false without one."
+  isExpired: Boolean!
+  "Insurance only, in cents. A decimal string, because it can be too large for Int."
+  coverageCents: String
+  notes: String
+}
+
+"A vendor working on a project, one of its workflows, or one step."
+type VendorAssignment {
+  id: ID!
+  vendor: Vendor!
+  "What they do there, e.g. \"Roofing contractor\"."
+  role: String!
+  startDate: Date
+  endDate: Date
+  "True until endDate has passed, including before startDate."
+  isCurrent: Boolean!
+  project: Project!
+  "Null when assigned to the whole project."
+  workflow: Workflow
+  "Null unless assigned to one step."
+  step: WorkflowStep
 }
 
 "One period of a committee type, e.g. the board that started 2027-01-01."
@@ -406,7 +708,7 @@ type Document {
   sortOrder: Int!
   "When the document was archived; null while active. Archived documents are hidden from lists unless filterByStatus is ARCHIVED or ALL."
   archivedAt: DateTime
-  "Admin/editing field. The unit, person, building or committee the document belongs to. Both null for a generic document."
+  "Admin/editing field. What the document belongs to, e.g. a unit or a project. Both null for a generic document."
   resourceType: DocumentResourceType
   "Admin/editing field."
   resourceId: ID
@@ -418,8 +720,18 @@ type Document {
   building: Building
   "Set when resourceType is COMMITTEE."
   committee: Committee
+  "Set when resourceType is PROJECT."
+  project: Project
+  "Set when resourceType is VENDOR."
+  vendor: Vendor
+  "Set when resourceType is TRANSACTION."
+  transaction: Transaction
+  "Set when resourceType is TRANSACTION_GROUP."
+  transactionGroup: TransactionGroup
   "Links to parts of the document, e.g. sections of a statute, in sortOrder."
   sections: [DocumentSection!]!
+  "By name."
+  tags: [Tag!]!
   createdAt: DateTime!
   updatedAt: DateTime!
 }
@@ -444,6 +756,103 @@ type DocumentFolder {
   "Display name of the path's last segment, e.g. \"Amendments\"."
   name: String!
   documents: [Document!]!
+}
+
+"ACTIVE: not archived. ARCHIVED: archived only. ALL: both."
+enum TagStatus {
+  ACTIVE
+  ARCHIVED
+  ALL
+}
+
+"What can have tags."
+enum TaggableType {
+  PROJECT
+  VENDOR
+  DOCUMENT
+  TRANSACTION
+}
+
+"A label shared by projects, vendors, documents and transactions."
+type Tag {
+  id: ID!
+  "Unique, ignoring case."
+  name: String!
+  description: String
+  "Null while active. An archived tag stays on the records it's on, but can't be added to others."
+  archivedAt: DateTime
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"What can have notes."
+enum NotableType {
+  PROJECT
+}
+
+"A note an admin wrote, on one record."
+type Note {
+  id: ID!
+  body: String!
+  "Who wrote it."
+  user: User!
+  notableType: NotableType!
+  "Set when notableType is PROJECT."
+  project: Project
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+enum ScheduleFrequency {
+  DAILY
+  WEEKLY
+  EVERY_TWO_WEEKS
+  MONTHLY
+  "Every 3 months."
+  QUARTERLY
+  "Every 6 months."
+  TWICE_A_YEAR
+  YEARLY
+}
+
+"Which day of the month, for schedules that repeat monthly or less often. Worked out from startDate."
+enum ScheduleDay {
+  "The same date, e.g. the 7th; in a shorter month, its last day."
+  SAME_DATE
+  "The same weekday, e.g. the first Thursday. A fifth one counts as the last."
+  SAME_WEEKDAY
+  "The last one of its weekday, e.g. the last Friday."
+  LAST_WEEKDAY
+}
+
+"When a project, workflow or step repeats."
+type Schedule {
+  "The first due date."
+  startDate: Date!
+  frequency: ScheduleFrequency!
+  "SAME_DATE when it repeats daily or weekly."
+  on: ScheduleDay!
+  "Ready to show, e.g. \"First Thursday of every month\"."
+  label: String!
+}
+
+"What can repeat."
+enum RepeatableType {
+  PROJECT
+  WORKFLOW
+  STEP
+}
+
+"One due date of something that repeats, done."
+type Completion {
+  id: ID!
+  dueDate: Date!
+  "When it was really done, before or after the due date."
+  completedDate: Date!
+  "Null when the account was removed."
+  markedBy: User
+  createdAt: DateTime!
+  updatedAt: DateTime!
 }
 
 type Query {
@@ -474,8 +883,30 @@ type Query {
   "Any committee period by id."
   committeeById(id: ID!): Committee
 
+  "All projects, optionally one building's: latest projectedStartDate first (projects without one come first), then by name. tagIds: only those with all of these tags."
+  projects(buildingId: ID, tagIds: [ID!]): [Project!]!
+  "A project by id or by slug (give one of them)."
+  project(id: ID, slug: String): Project
+  workflow(id: ID!): Workflow
+
+  "By name. tagIds: only those with all of these tags."
+  vendors(filterByStatus: VendorStatus = ACTIVE, tagIds: [ID!]): [Vendor!]!
+  "Archived ones too."
+  vendor(id: ID!): Vendor
+
+  "By name."
+  fundingDirectives: [FundingDirective!]!
+  fundingDirective(id: ID!): FundingDirective
+
+  "By name."
+  tags(filterByStatus: TagStatus = ACTIVE): [Tag!]!
+
   "FORBIDDEN unless you're an admin or own or live in the entry's unit."
-  unitTransaction(id: ID!): UnitTransaction
+  transaction(id: ID!): Transaction
+  "Admins and guests only (FORBIDDEN otherwise). Newest first; from and to are included. sent: false lists what the accountant doesn't have yet. tagIds: only groups with a transaction that has all of these tags."
+  transactionGroups(from: Date, to: Date, sent: Boolean, tagIds: [ID!]): [TransactionGroup!]!
+  "Admins and guests only (FORBIDDEN otherwise). By id or by number (give one of them)."
+  transactionGroup(id: ID, number: Int): TransactionGroup
 
   "All roles, in sortOrder."
   roles: [Role!]!
@@ -489,8 +920,12 @@ type Query {
   announcements: [Announcement!]!
   announcement(id: ID!): Announcement
 
-  "Generic documents (no unit or person). With namespacePrefix, only those at that path or below it."
-  documents(namespacePrefix: String, filterByStatus: DocumentStatus = ACTIVE): [Document!]!
+  "Generic documents (no unit or person). With namespacePrefix, only those at that path or below it. tagIds: only those with all of these tags."
+  documents(
+    namespacePrefix: String
+    filterByStatus: DocumentStatus = ACTIVE
+    tagIds: [ID!]
+  ): [Document!]!
   "Any document, generic or not, archived ones included. Null when there is none. A unit's or person's document is FORBIDDEN unless you're an admin, or it's your unit or yourself."
   document(id: ID!): Document
   """
@@ -662,6 +1097,108 @@ input UpdateBuildingInput {
   phone: String
 }
 
+input CreateProjectInput {
+  buildingId: ID!
+  "Lowercase letters and digits joined by \"-\", e.g. \"roof-replacement\"."
+  slug: String!
+  name: String!
+  summary: String!
+  projectedStartDate: Date
+  projectedEndDate: Date
+  actualStartDate: Date
+  actualEndDate: Date
+  "Omitted or null: it doesn't repeat."
+  schedule: ScheduleInput
+  status: ProjectStatus = ACTIVE
+}
+
+"Omitted fields stay unchanged; null clears a date."
+input UpdateProjectInput {
+  slug: String
+  name: String
+  summary: String
+  projectedStartDate: Date
+  projectedEndDate: Date
+  actualStartDate: Date
+  actualEndDate: Date
+  "Replaces the whole schedule and moves the next due dates; null stops the repeats."
+  schedule: ScheduleInput
+  status: ProjectStatus
+}
+
+input CreateWorkflowInput {
+  projectId: ID!
+  name: String!
+  description: String
+  projectedStartDate: Date
+  projectedEndDate: Date
+  actualStartDate: Date
+  "A date creates it completed."
+  actualEndDate: Date
+  "Omitted or null: it doesn't repeat."
+  schedule: ScheduleInput
+  "The workflow to put it after. Omitted: at the end; null: first."
+  parentId: ID
+  parentRequired: Boolean = true
+}
+
+"Omitted fields stay unchanged; null clears description or a date. Use moveWorkflow to change its place."
+input UpdateWorkflowInput {
+  name: String
+  description: String
+  projectedStartDate: Date
+  projectedEndDate: Date
+  actualStartDate: Date
+  "A date marks the workflow completed; null reopens it."
+  actualEndDate: Date
+  "Replaces the whole schedule and moves the next due dates; null stops the repeats."
+  schedule: ScheduleInput
+  parentRequired: Boolean
+}
+
+input StepParentInput {
+  parentId: ID!
+  isRequired: Boolean! = true
+}
+
+input CreateWorkflowStepInput {
+  workflowId: ID!
+  name: String!
+  description: String
+  projectedStartDate: Date
+  projectedEndDate: Date
+  actualStartDate: Date
+  "A date creates it done."
+  actualEndDate: Date
+  "Omitted or null: it doesn't repeat."
+  schedule: ScheduleInput
+  sortOrder: Int = 0
+  "The steps before this one. Only the workflow's first step can omit it. An empty list makes this the starting step, with the old start after it (required)."
+  parents: [StepParentInput!]
+}
+
+"Omitted fields stay unchanged; null clears description or a date."
+input UpdateWorkflowStepInput {
+  name: String
+  description: String
+  projectedStartDate: Date
+  projectedEndDate: Date
+  actualStartDate: Date
+  "A date marks the step done; null reopens it."
+  actualEndDate: Date
+  "Replaces the whole schedule and moves the next due dates; null stops the repeats."
+  schedule: ScheduleInput
+  sortOrder: Int
+  "Replaces all the step's parents."
+  parents: [StepParentInput!]
+}
+
+input WorkflowStepLinkInput {
+  stepId: ID!
+  parentId: ID!
+  isRequired: Boolean! = true
+}
+
 input CreateCommitteeInput {
   buildingId: ID!
   type: CommitteeType!
@@ -716,38 +1253,162 @@ input AddUnitResidentInput {
   type: ResidentType!
 }
 
-input CreateUnitTransactionInput {
-  unitId: ID!
+input CreateFundingDirectiveInput {
+  name: String!
+  "Must be greater than 0."
+  amountCents: Int!
+  description: String
+}
+
+"Omitted fields stay unchanged; null clears description."
+input UpdateFundingDirectiveInput {
+  name: String
+  amountCents: Int
+  description: String
+}
+
+input TransactionInput {
+  "Only when updating a group: the transaction to keep, with these values. Omitted: a new one."
+  id: ID
+  transacteeType: TransacteeType!
+  "The unit's or project's id."
+  transacteeId: ID!
   kind: TransactionKind!
   category: TransactionCategory
   "Must be greater than 0."
   amountCents: Int!
-  date: Date!
+  "Projects only. Omitted on a payment: taken from the charge it applies to."
+  vendorId: ID
+  "For a project, one of its fundingDirectives. Omitted on a payment: taken from the charge it applies to."
+  fundingDirectiveId: ID
   dueDate: Date
+  "What it is for. Required for a charge."
   description: String
   notes: String
   personId: ID
   paidBy: String
   method: PaymentMethod
-  reference: String
-  "Must be an entry of the same unit."
+  "Payments only: a charge of the same unit or project, already saved."
   appliesToId: ID
 }
 
-"The unit can't be changed; delete the entry and create it again instead."
-input UpdateUnitTransactionInput {
-  kind: TransactionKind
-  category: TransactionCategory
-  amountCents: Int
-  date: Date
-  dueDate: Date
-  description: String
-  notes: String
-  personId: ID
-  paidBy: String
-  method: PaymentMethod
+input CreateTransactionGroupInput {
+  date: Date!
+  description: String!
   reference: String
-  appliesToId: ID
+  "At least one."
+  transactions: [TransactionInput!]!
+}
+
+"Omitted fields stay unchanged; null clears reference."
+input UpdateTransactionGroupInput {
+  date: Date
+  description: String
+  reference: String
+  "Replaces the group's transactions: ones left out are deleted, ones without an id are added."
+  transactions: [TransactionInput!]
+}
+
+input CreateVendorInput {
+  name: String!
+  contactName: String
+  email: String
+  phone: String
+  website: String
+  street: String
+  city: String
+  state: String
+  zip: String
+  notes: String
+}
+
+"Omitted fields stay unchanged; null clears an optional one."
+input UpdateVendorInput {
+  name: String
+  contactName: String
+  email: String
+  phone: String
+  website: String
+  street: String
+  city: String
+  state: String
+  zip: String
+  notes: String
+}
+
+input AddVendorCredentialInput {
+  vendorId: ID!
+  type: VendorCredentialType!
+  name: String!
+  issuer: String
+  number: String
+  issuedDate: Date
+  expiresDate: Date
+  coverageCents: String
+  notes: String
+}
+
+"Omitted fields stay unchanged; null clears an optional one."
+input UpdateVendorCredentialInput {
+  type: VendorCredentialType
+  name: String
+  issuer: String
+  number: String
+  issuedDate: Date
+  expiresDate: Date
+  coverageCents: String
+  notes: String
+}
+
+input AssignVendorInput {
+  vendorId: ID!
+  "Exactly one of these three. The API fills in the levels above."
+  projectId: ID
+  workflowId: ID
+  stepId: ID
+  role: String!
+  startDate: Date
+  endDate: Date
+}
+"Omitted fields stay unchanged; null clears an optional one."
+input UpdateVendorAssignmentInput {
+  role: String
+  startDate: Date
+  endDate: Date
+}
+
+input CreateTagInput {
+  name: String!
+  description: String
+}
+
+"Omitted fields keep their value."
+input UpdateTagInput {
+  name: String
+  description: String
+}
+
+input AddNoteInput {
+  notableType: NotableType!
+  notableId: ID!
+  body: String!
+}
+
+input ScheduleInput {
+  "The first due date. The weekday or day of the month comes from it."
+  startDate: Date!
+  frequency: ScheduleFrequency!
+  "Monthly or less often only. LAST_WEEKDAY needs a startDate that is the last of its weekday."
+  on: ScheduleDay = SAME_DATE
+}
+
+input AddCompletionInput {
+  type: RepeatableType!
+  id: ID!
+  "Omitted: the next due date."
+  dueDate: Date
+  "Omitted: today."
+  completedDate: Date
 }
 
 input CreateRoleInput {
@@ -904,6 +1565,7 @@ type Mutation {
 
   createUser(input: CreateUserInput!): User!
   updateUser(id: ID!, input: UpdateUserInput!): User!
+  "CONFLICT when the account wrote notes."
   deleteUser(id: ID!): User!
 
   createPerson(input: CreatePersonInput!): Person!
@@ -924,7 +1586,7 @@ type Mutation {
 
   createUnit(input: CreateUnitInput!): Unit!
   updateUnit(id: ID!, input: UpdateUnitInput!): Unit!
-  "Also removes the unit's ownership and residence records. Fails with CONFLICT while the unit has ledger entries or documents."
+  "Also removes the unit's ownership and residence records. Fails with CONFLICT while the unit has transactions or documents."
   deleteUnit(id: ID!): Unit!
 
   addUnitOwner(input: AddUnitOwnerInput!): UnitOwner!
@@ -937,10 +1599,62 @@ type Mutation {
   updateUnitResident(id: ID!, residentSince: Date, type: ResidentType): UnitResident!
   removeUnitResident(id: ID!): UnitResident!
 
-  createUnitTransaction(input: CreateUnitTransactionInput!): UnitTransaction!
-  updateUnitTransaction(id: ID!, input: UpdateUnitTransactionInput!): UnitTransaction!
-  "Entries that applied to this one are kept, with appliesTo cleared."
-  deleteUnitTransaction(id: ID!): UnitTransaction!
+  createFundingDirective(input: CreateFundingDirectiveInput!): FundingDirective!
+  updateFundingDirective(id: ID!, input: UpdateFundingDirectiveInput!): FundingDirective!
+  "CONFLICT while it has transactions."
+  deleteFundingDirective(id: ID!): FundingDirective!
+  "Replaces the project's directives. CONFLICT when removing one its transactions use."
+  setProjectFunding(projectId: ID!, fundingDirectiveIds: [ID!]!): Project!
+
+  "CONFLICT when the name is taken, ignoring case."
+  createTag(input: CreateTagInput!): Tag!
+  "Renames it everywhere it's used."
+  updateTag(id: ID!, input: UpdateTagInput!): Tag!
+  archiveTag(id: ID!): Tag!
+  unarchiveTag(id: ID!): Tag!
+  "CONFLICT while the tag is in use; archive it instead."
+  deleteTag(id: ID!): Tag!
+  "Replaces all the tags of a record; an empty list removes them. Works on transactions already sent to the accountant too. Returns the record's tags."
+  setTags(type: TaggableType!, id: ID!, tagIds: [ID!]!): [Tag!]!
+
+  "Marks one due date done. The other due dates don't move, even if it was late. CONFLICT when it's already done."
+  addCompletion(input: AddCompletionInput!): Completion!
+  "The due date counts as not done again."
+  removeCompletion(id: ID!): Completion!
+
+  "You become its author."
+  addNote(input: AddNoteInput!): Note!
+  "Changes the text; the author stays."
+  updateNote(id: ID!, body: String!): Note!
+  deleteNote(id: ID!): Note!
+
+  "Saves the group and its transactions together, or nothing."
+  createTransactionGroup(input: CreateTransactionGroupInput!): TransactionGroup!
+  "CONFLICT once sent, when removing a charge that has payments, or when changing the transactions of a reversed or reversing group."
+  updateTransactionGroup(id: ID!, input: UpdateTransactionGroupInput!): TransactionGroup!
+  "For mistakes. CONFLICT once sent or reversed, while other groups' payments apply to its charges, or while it has documents."
+  deleteTransactionGroup(id: ID!): TransactionGroup!
+  "Can't be undone: the groups can't change afterwards. Ones already sent keep their first date."
+  markTransactionGroupsSent(ids: [ID!]!): [TransactionGroup!]!
+  "Adds a group with the same transactions as negative amounts. CONFLICT if already reversed, or if it is a reversal."
+  reverseTransactionGroup(id: ID!, date: Date!, description: String): TransactionGroup!
+
+  createVendor(input: CreateVendorInput!): Vendor!
+  updateVendor(id: ID!, input: UpdateVendorInput!): Vendor!
+  "archivedAt defaults to now and can't be in the future; archiving again keeps the first date."
+  archiveVendor(id: ID!, archivedAt: DateTime): Vendor!
+  unarchiveVendor(id: ID!): Vendor!
+  "For mistakes. CONFLICT while it has assignments or transactions."
+  deleteVendor(id: ID!): Vendor!
+
+  addVendorCredential(input: AddVendorCredentialInput!): VendorCredential!
+  updateVendorCredential(id: ID!, input: UpdateVendorCredentialInput!): VendorCredential!
+  removeVendorCredential(id: ID!): VendorCredential!
+
+  assignVendor(input: AssignVendorInput!): VendorAssignment!
+  updateVendorAssignment(id: ID!, input: UpdateVendorAssignmentInput!): VendorAssignment!
+  "For mistakes. To end the work and keep the history, set endDate."
+  removeVendorAssignment(id: ID!): VendorAssignment!
 
   createRole(input: CreateRoleInput!): Role!
   updateRole(id: ID!, input: UpdateRoleInput!): Role!
@@ -949,8 +1663,36 @@ type Mutation {
 
   createBuilding(input: CreateBuildingInput!): Building!
   updateBuilding(id: ID!, input: UpdateBuildingInput!): Building!
-  "Fails with CONFLICT while the building has units, committees or documents."
+  "Fails with CONFLICT while the building has units, committees, projects or documents."
   deleteBuilding(id: ID!): Building!
+
+  "CONFLICT if the slug is taken."
+  createProject(input: CreateProjectInput!): Project!
+  updateProject(id: ID!, input: UpdateProjectInput!): Project!
+  "Permanent; also deletes its workflows, steps and vendor assignments. CONFLICT while it has transactions or documents."
+  deleteProject(id: ID!): Project!
+
+  "Adds a workflow to the project's line. CONFLICT if the project already has one with this name."
+  createWorkflow(input: CreateWorkflowInput!): Workflow!
+  "CONFLICT when completing it while it has pending steps or its required parent isn't completed, or reopening it while a completed workflow requires it."
+  updateWorkflow(id: ID!, input: UpdateWorkflowInput!): Workflow!
+  "Puts the workflow right after another one of the project, or first without a parentId. The others close the gap."
+  moveWorkflow(id: ID!, parentId: ID): Workflow!
+  "Hides the workflow from lists and from the project's percentComplete. It keeps its place in the line. archivedAt defaults to now and can't be in the future; archiving again keeps the first date."
+  archiveWorkflow(id: ID!, archivedAt: DateTime): Workflow!
+  "CONFLICT if a completed workflow requires this one and it isn't completed."
+  unarchiveWorkflow(id: ID!): Workflow!
+  "Permanent; also deletes its steps. The next workflow follows the previous one."
+  deleteWorkflow(id: ID!): Workflow!
+
+  "BAD_USER_INPUT if the parents aren't steps of the workflow. CONFLICT if the workflow already has a step with this name, or is completed."
+  createWorkflowStep(input: CreateWorkflowStepInput!): WorkflowStep!
+  "CONFLICT when marking it done while a required parent is pending, or reopening it while a done step requires it or the workflow is completed. BAD_USER_INPUT if the parents would form a circle or leave several starting steps."
+  updateWorkflowStep(id: ID!, input: UpdateWorkflowStepInput!): WorkflowStep!
+  "Permanent. The steps after it follow the ones before it. CONFLICT if that would leave several starting steps."
+  deleteWorkflowStep(id: ID!): WorkflowStep!
+  "Replaces every link between the workflow's steps at once, for rearranging them. Same rules as updateWorkflowStep."
+  setWorkflowStepLinks(workflowId: ID!, links: [WorkflowStepLinkInput!]!): Workflow!
 
   "Starts a period of a committee type. CONFLICT if that type already has a period starting that day in the building."
   createCommittee(input: CreateCommitteeInput!): Committee!
@@ -974,7 +1716,7 @@ type Mutation {
   invitePerson(personId: ID!, isAdmin: Boolean = false): Person!
   "Sends a new invitation email (new temporary password, 7 more days). CONFLICT unless INVITED or EXPIRED."
   resendInvite(personId: ID!): Person!
-  "Removes the person's account and sign-in; the person stays and can be invited again. CONFLICT without an account, or for your own."
+  "Removes the person's account and sign-in; the person stays and can be invited again. CONFLICT without an account, for your own, or when the account wrote notes."
   removeAccess(personId: ID!): Person!
 
   createAnnouncement(input: CreateAnnouncementInput!): Announcement!

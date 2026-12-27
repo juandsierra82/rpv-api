@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { expectGraphQLError, mockContext, mockPrisma, run } from '../../test/helpers.ts'
+import {
+  expectGraphQLError,
+  mockContext,
+  mockPrisma,
+  prismaError,
+  run,
+} from '../../test/helpers.ts'
 import { User, userMutations, userQueries } from './users.ts'
 
 describe('user queries', () => {
@@ -66,6 +72,21 @@ describe('user mutations', () => {
     prisma.user.delete.mockResolvedValue({ id: 'u1' })
     await run(userMutations.deleteUser, {}, { id: 'u1' }, mockContext(prisma))
     expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id: 'u1' } })
+  })
+
+  it('deleteUser is a CONFLICT for an account that wrote notes, and passes other errors on', async () => {
+    const prisma = mockPrisma()
+    prisma.user.delete.mockRejectedValueOnce(prismaError('P2003'))
+    await expectGraphQLError(
+      run(userMutations.deleteUser, {}, { id: 'u1' }, mockContext(prisma)),
+      'CONFLICT',
+      /wrote notes/,
+    )
+    const missing = prismaError('P2025')
+    prisma.user.delete.mockRejectedValueOnce(missing)
+    await expect(run(userMutations.deleteUser, {}, { id: 'u1' }, mockContext(prisma))).rejects.toBe(
+      missing,
+    )
   })
 })
 

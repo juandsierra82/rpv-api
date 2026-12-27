@@ -361,14 +361,14 @@ describe('updateDocument', () => {
 })
 
 describe('deleteDocument and sections', () => {
-  it('deleteDocument only marks it deleted: the row, its sections and its file stay', async () => {
+  it('deleteDocument marks it deleted and removes its tags: the row, its sections and its file stay', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2027-03-15T15:30:00.000Z'))
     const prisma = liveDb()
     await run(documentMutations.deleteDocument, {}, { id: 'd1' }, mockContext(prisma))
     expect(prisma.document.update).toHaveBeenCalledWith({
       where: { id: 'd1' },
-      data: { deletedAt: new Date('2027-03-15T15:30:00.000Z') },
+      data: { deletedAt: new Date('2027-03-15T15:30:00.000Z'), taggings: { deleteMany: {} } },
     })
     expect(prisma.document.delete).not.toHaveBeenCalled()
     vi.useRealTimers()
@@ -528,6 +528,42 @@ describe('deleted documents look like they never existed', () => {
     expect(prisma.document.count).toHaveBeenCalledWith({
       where: { resourceType: 'UNIT', resourceId: 'u1', ...live },
     })
+  })
+})
+
+describe('what a document belongs to', () => {
+  it.each([
+    ['UNIT', 'unit', 'unit'],
+    ['PERSON', 'person', 'person'],
+    ['BUILDING', 'building', 'building'],
+    ['COMMITTEE', 'committee', 'committee'],
+    ['PROJECT', 'project', 'project'],
+    ['VENDOR', 'vendor', 'vendor'],
+    ['TRANSACTION', 'transaction', 'transaction'],
+    ['TRANSACTION_GROUP', 'transactionGroup', 'transactionGroup'],
+  ] as const)('a %s document loads only its own record', async (resourceType, field, model) => {
+    const prisma = mockPrisma()
+    const owner = { id: 'r1' }
+    prisma[model].findUnique.mockResolvedValue(owner)
+    const document = { id: 'd1', resourceType, resourceId: 'r1' }
+    const fields = [
+      'unit',
+      'person',
+      'building',
+      'committee',
+      'project',
+      'vendor',
+      'transaction',
+      'transactionGroup',
+    ] as const
+    for (const other of fields) {
+      await expect(run(Document[other], document, {}, mockContext(prisma))).resolves.toBe(
+        other === field ? owner : null,
+      )
+    }
+    expect(prisma[model].findUnique).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ where: { id: 'r1' } }),
+    )
   })
 })
 

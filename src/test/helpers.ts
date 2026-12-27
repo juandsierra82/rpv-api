@@ -1,6 +1,6 @@
 import type { GraphQLResolveInfo } from 'graphql'
 import { expect, vi, type Mock } from 'vitest'
-import type { PrismaClient } from '../generated/prisma/client.ts'
+import { Prisma, type PrismaClient } from '../generated/prisma/client.ts'
 import type { Access } from '../graphql/access.ts'
 import type { GraphQLContext } from '../graphql/context.ts'
 import { forbidden } from '../graphql/errors.ts'
@@ -13,7 +13,9 @@ const methods = [
   'create',
   'createMany',
   'update',
+  'updateMany',
   'delete',
+  'deleteMany',
   'count',
 ] as const
 
@@ -31,11 +33,25 @@ export function mockPrisma() {
     unit: mockModel(),
     unitOwner: mockModel(),
     unitResident: mockModel(),
-    unitTransaction: mockModel(),
+    transaction: mockModel(),
+    transactionGroup: mockModel(),
+    fundingDirective: mockModel(),
+    project: mockModel(),
+    projectFunding: mockModel(),
+    vendor: mockModel(),
+    vendorCredential: mockModel(),
+    vendorAssignment: mockModel(),
+    workflow: mockModel(),
+    workflowStep: mockModel(),
+    stepParent: mockModel(),
+    tag: mockModel(),
+    tagging: mockModel(),
+    note: mockModel(),
+    completion: mockModel(),
     announcement: mockModel(),
     document: mockModel(),
     documentSection: mockModel(),
-    signInLink: { ...mockModel(), updateMany: vi.fn() },
+    signInLink: mockModel(),
     userIdentity: { ...mockModel(), upsert: vi.fn() },
     role: mockModel(),
     building: mockModel(),
@@ -43,6 +59,7 @@ export function mockPrisma() {
     committeeMember: mockModel(),
     $transaction: vi.fn(),
     $queryRaw: vi.fn(),
+    $executeRaw: vi.fn(),
   }
   prisma.$transaction.mockImplementation((callback: (tx: typeof prisma) => unknown) =>
     callback(prisma),
@@ -97,6 +114,9 @@ export function mockContext(
     requestLog: { id: 'test' },
     apiUrl: 'http://api.test',
     documentsByResource: vi.fn(),
+    assignmentsByProject: vi.fn(),
+    transactionsByTransactee: vi.fn(),
+    notesByRecord: vi.fn(),
     fileStorage: null,
     cognitoAdmin: null,
     ...overrides,
@@ -129,3 +149,10 @@ export async function expectGraphQLError(
   expect(error).toMatchObject({ extensions: { code } })
   if (message !== undefined) expect(error).toHaveProperty('message', expect.stringMatching(message))
 }
+
+/** The error Prisma throws for a database code, e.g. P2002 for a value that must be unique. */
+export const prismaError = (code: string) =>
+  new Prisma.PrismaClientKnownRequestError('database error', {
+    code,
+    clientVersion: Prisma.prismaVersion.client,
+  })

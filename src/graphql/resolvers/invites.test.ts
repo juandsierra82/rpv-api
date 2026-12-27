@@ -5,6 +5,7 @@ import {
   mockContext,
   mockPrisma,
   mockRelation,
+  prismaError,
   run,
 } from '../../test/helpers.ts'
 import { accessFields, accessOf, inviteMutations } from './invites.ts'
@@ -221,6 +222,24 @@ describe('removeAccess', () => {
     )
     expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id: 'u1' } })
     expect(cognitoAdmin.remove).toHaveBeenCalledWith('ana@example.com')
+  })
+
+  it('keeps the Cognito user when the account wrote notes', async () => {
+    const prisma = mockPrisma()
+    const cognitoAdmin = cognito()
+    prisma.person.findUnique.mockResolvedValue(person({ user: account() }))
+    prisma.user.delete.mockRejectedValue(prismaError('P2003'))
+    await expectGraphQLError(
+      run(
+        inviteMutations.removeAccess,
+        {},
+        { personId: 'p1' },
+        mockContext(prisma, { cognitoAdmin, currentUser: admin }),
+      ),
+      'CONFLICT',
+      /wrote notes/,
+    )
+    expect(cognitoAdmin.remove).not.toHaveBeenCalled()
   })
 
   it.each([

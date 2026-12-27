@@ -1,10 +1,11 @@
 import type { RequestHandler } from 'express'
 import type { PrismaClient } from './generated/prisma/client.ts'
 import { createAccess } from './graphql/access.ts'
+import { canReadResource } from './graphql/resolvers/documents.ts'
 
 /**
- * For /files: a file that belongs to a unit's or person's document follows the same read rules
- * as the document itself (403 otherwise). Generic documents' files are open to any signed-in user.
+ * For /files: a file that belongs to a document of e.g. a unit follows the same read rules as the
+ * document itself (403 otherwise). Generic documents' files are open to any signed-in user.
  */
 export function fileAccess(prisma: PrismaClient): RequestHandler {
   return (req, res, next) => {
@@ -23,12 +24,8 @@ export function fileAccess(prisma: PrismaClient): RequestHandler {
       if (owners.length === 0) return true
       const access = createAccess(prisma, res.locals.currentUser)
       for (const { resourceType, resourceId } of owners) {
-        if (!resourceId) continue
-        const allowed =
-          resourceType === 'UNIT'
-            ? await access.canReadUnit(resourceId)
-            : access.canReadPerson(resourceId)
-        if (allowed) return true
+        if (!resourceType || !resourceId) continue
+        if (await canReadResource(prisma, access, resourceType, resourceId)) return true
       }
       return false
     }

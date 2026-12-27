@@ -48,7 +48,8 @@ Deployment (plan: `rpv-api/intents/deployment-plan.md`) is the one exception to 
 
 ## Data & Database Safety
 - Never invent, guess, or "fix" seed or business data. The user decides what goes into the database.
-- Schema changes go through migrations: change `prisma/schema.prisma`, then `yarn db:migrate` creates and applies one (README section 10). Never edit a migration that has been applied to production; add a new one.
+- **One migration per deploy.** Everything that changed in `prisma/schema.prisma` since the last API deploy goes into a single new migration. Until it's deployed, it exists only locally: if the schema changes again, roll it back locally and rewrite it instead of adding another.
+- Never edit a migration that has been applied to production. Which ones those are, and when each deploy went live: "Live dates" in `intents/deployment-plan.md`. How to: README section 10.
 - Ask before `yarn db:reset`, dropping tables or databases, or any other destructive database action.
 - Never edit generated code (`src/generated/`, `src/graphql/generated/`). Regenerate it instead.
 
@@ -67,7 +68,7 @@ Deployment (plan: `rpv-api/intents/deployment-plan.md`) is the one exception to 
 2. Understand the requested functionality.
 3. Plan significant changes before implementation.
 4. Implement the smallest complete solution.
-5. After changing `src/graphql/schema.graphql`, run `yarn codegen`. After changing `prisma/schema.prisma`, run `yarn db:migrate` and commit the new migration.
+5. After changing `src/graphql/schema.graphql`, run `yarn codegen`. After changing `prisma/schema.prisma`, create the one pending migration, or rewrite it if there already is one (see Data & Database Safety).
 6. Review changes for errors and unnecessary complexity.
 7. Run `yarn typecheck`, `yarn lint` and `yarn format:check`, plus any relevant manual checks (`yarn dev`, curl). Not `yarn validate`: it also runs the tests (see Tests).
 8. Fix issues introduced by your changes.

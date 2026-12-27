@@ -1,4 +1,16 @@
-import type { CommitteeMember, Person, Role, Unit } from '../generated/prisma/client.ts'
+import type {
+  CommitteeMember,
+  Note,
+  Person,
+  Role,
+  Transaction,
+  TransactionGroup,
+  Unit,
+  User,
+  Vendor,
+  VendorAssignment,
+} from '../generated/prisma/client.ts'
+import type { StepWithParents, WorkflowGraph } from '../projects/workflowGraph.ts'
 
 /** Active owner and resident counts, loaded together with units (see `unitCountsInclude`). */
 export interface UnitCounts {
@@ -11,3 +23,15 @@ export type UnitParent = Unit & { _count?: UnitCounts }
 
 /** A committee seat as resolvers receive it: lists load the person and role with it. */
 export type CommitteeMemberParent = CommitteeMember & { person?: Person; role?: Role }
+
+/** A workflow step as resolvers receive it: with its whole workflow, so its fields need no queries. */
+export type WorkflowStepParent = StepWithParents & { workflow: WorkflowGraph }
+
+/** A vendor assignment as resolvers receive it: lists on projects load the vendor with it. */
+export type VendorAssignmentParent = VendorAssignment & { vendor?: Vendor }
+
+/** A transaction as resolvers receive it: with its group, which has its number, date and reference. */
+export type TransactionParent = Transaction & { group: TransactionGroup }
+
+/** A note as resolvers receive it: always with its author. */
+export type NoteParent = Note & { user: User }

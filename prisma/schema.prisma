@@ -17,21 +17,24 @@ datasource db {
 /// An account that can sign in. Authentication will come from an external OAuth provider;
 /// for now this only records who the account belongs to.
 model User {
-  id           String         @id @default(uuid()) @db.Uuid
-  email        String         @unique
-  name         String?
+  id                String             @id @default(uuid()) @db.Uuid
+  email             String             @unique
+  name              String?
   /// Administrators manage site content. Not enforced yet.
-  isAdmin      Boolean        @default(false) @map("is_admin")
+  isAdmin           Boolean            @default(false) @map("is_admin")
   /// The resident or owner this account belongs to, if any.
-  personId     String?        @unique @map("person_id") @db.Uuid
-  person       Person?        @relation(fields: [personId], references: [id], onDelete: SetNull)
+  personId          String?            @unique @map("person_id") @db.Uuid
+  person            Person?            @relation(fields: [personId], references: [id], onDelete: SetNull)
   /// When the last invitation email was sent (invitePerson / resendInvite). Null for accounts added
   /// by hand. With no sign-in yet, the invite expires 7 days after this.
-  inviteSentAt DateTime?      @map("invite_sent_at")
-  signInLinks  SignInLink[]
-  identities   UserIdentity[]
-  createdAt    DateTime       @default(now()) @map("created_at")
-  updatedAt    DateTime       @updatedAt @map("updated_at")
+  inviteSentAt      DateTime?          @map("invite_sent_at")
+  signInLinks       SignInLink[]
+  transactionGroups TransactionGroup[]
+  identities        UserIdentity[]
+  notes             Note[]
+  completions       Completion[]
+  createdAt         DateTime           @default(now()) @map("created_at")
+  updatedAt         DateTime           @updatedAt @map("updated_at")
 
   @@map("users")
 }
@@ -49,7 +52,7 @@ model Person {
   user                 User?
   ownerships           UnitOwner[]
   residences           UnitResident[]
-  transactions         UnitTransaction[]
+  transactions         Transaction[]
   committeeMemberships CommitteeMember[]
   createdAt            DateTime          @default(now()) @map("created_at")
   updatedAt            DateTime          @updatedAt @map("updated_at")
@@ -69,6 +72,7 @@ model Building {
   phone      String?
   units      Unit[]
   committees Committee[]
+  projects   Project[]
   createdAt  DateTime    @default(now()) @map("created_at")
   updatedAt  DateTime    @updatedAt @map("updated_at")
 
@@ -77,18 +81,20 @@ model Building {
 }
 
 model Unit {
-  id           String            @id @default(uuid()) @db.Uuid
+  id           String         @id @default(uuid()) @db.Uuid
   /// Restrict: a building can't be deleted while it has units.
-  buildingId   String            @map("building_id") @db.Uuid
-  building     Building          @relation(fields: [buildingId], references: [id], onDelete: Restrict)
+  buildingId   String         @map("building_id") @db.Uuid
+  building     Building       @relation(fields: [buildingId], references: [id], onDelete: Restrict)
   /// Unit number as shown on the door, e.g. "101". Unique within the building.
   number       String
   floor        Int
   owners       UnitOwner[]
   residents    UnitResident[]
-  transactions UnitTransaction[]
-  createdAt    DateTime          @default(now()) @map("created_at")
-  updatedAt    DateTime          @updatedAt @map("updated_at")
+  /// Kept up to date by triggers on transactions; never set them by hand.
+  chargedCents Int            @default(0) @map("charged_cents")
+  paidCents    Int            @default(0) @map("paid_cents")
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
 
   @@unique([buildingId, number])
   @@index([floor])
@@ -135,10 +141,15 @@ model UnitResident {
   @@map("unit_residents")
 }
 
+enum TransacteeType {
+  UNIT
+  PROJECT
+}
+
 enum TransactionKind {
-  /// Money owed by the unit.
+  /// Money owed: by the unit, or for the project.
   CHARGE
-  /// Money paid toward the unit's balance.
+  /// Money paid toward what is owed.
   PAYMENT
 }
 
@@ -156,46 +167,121 @@ enum PaymentMethod {
   OTHER
 }
 
-/// One entry in a unit's ledger. The balance is charges minus payments, worked out, not stored.
-model UnitTransaction {
-  id          String               @id @default(uuid()) @db.Uuid
-  unitId      String               @map("unit_id") @db.Uuid
-  /// Restrict: a unit with ledger entries can't be deleted, so financial history isn't lost.
-  unit        Unit                 @relation(fields: [unitId], references: [id], onDelete: Restrict)
-  kind        TransactionKind
-  category    TransactionCategory?
-  /// Always positive; `kind` says whether it adds to or reduces the balance.
-  amountCents Int                  @map("amount_cents")
-  /// When the charge was posted or the payment received.
-  date        DateTime             @db.Date
-  /// Year of `date`, computed by the database (a generated column; see prisma/sql/post-push.sql). Read-only.
-  year        Int                  @default(dbgenerated())
-  /// Charges only.
-  dueDate     DateTime?            @map("due_date") @db.Date
-  description String?
-  notes       String?
-  /// The person the entry is tied to, e.g. who is responsible for a violation fine. The unit still owes it.
-  personId    String?              @map("person_id") @db.Uuid
-  person      Person?              @relation(fields: [personId], references: [id], onDelete: SetNull)
-  /// Payments only: who paid, as plain text (the payer may not be in the system).
-  paidBy      String?              @map("paid_by")
-  /// Payments only.
-  method      PaymentMethod?
-  /// Payments only: check number or other reference.
-  reference   String?
-  /// The entry this one applies to, e.g. the charge a payment pays. Same unit only.
-  appliesToId String?              @map("applies_to_id") @db.Uuid
-  appliesTo   UnitTransaction?     @relation("AppliesTo", fields: [appliesToId], references: [id], onDelete: SetNull)
-  appliedBy   UnitTransaction[]    @relation("AppliesTo")
-  createdAt   DateTime             @default(now()) @map("created_at")
-  updatedAt   DateTime             @updatedAt @map("updated_at")
+/// Transactions that happened together, e.g. one check or one bill. Every transaction is in one.
+/// Once sent to the accountant it is locked (triggers); a reversing group corrects it.
+model TransactionGroup {
+  id                 String            @id @default(uuid()) @db.Uuid
+  /// For talking about it with people, e.g. the accountant. Gaps are possible.
+  number             Int               @unique @default(autoincrement())
+  /// When the charges were posted or the payment was made.
+  date               DateTime          @db.Date
+  /// Year of `date`, a generated column. Read-only.
+  year               Int               @default(dbgenerated())
+  description        String
+  /// Check number or other reference.
+  reference          String?
+  createdById        String?           @map("created_by_id") @db.Uuid
+  createdBy          User?             @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  sentToAccountantAt DateTime?         @map("sent_to_accountant_at")
+  /// The group this one cancels; its transactions have negative amounts.
+  reversesGroupId    String?           @unique @map("reverses_group_id") @db.Uuid
+  reverses           TransactionGroup? @relation("Reversal", fields: [reversesGroupId], references: [id], onDelete: Restrict)
+  reversedBy         TransactionGroup? @relation("Reversal")
+  transactions       Transaction[]
+  createdAt          DateTime          @default(now()) @map("created_at")
+  updatedAt          DateTime          @updatedAt @map("updated_at")
 
-  @@index([unitId, date])
-  @@index([unitId, year])
+  @@index([date])
   @@index([year])
+  @@index([createdById])
+  @@map("transaction_groups")
+}
+
+/// One charge or payment of a unit or a project.
+model Transaction {
+  id                 String               @id @default(uuid()) @db.Uuid
+  groupId            String               @map("group_id") @db.Uuid
+  group              TransactionGroup     @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  /// Position in the group.
+  sortOrder          Int                  @default(0) @map("sort_order")
+  /// Whose balance it changes. Polymorphic, so triggers do a foreign key's job: the unit or project
+  /// exists, and can't be deleted while it has transactions.
+  transacteeType     TransacteeType       @map("transactee_type")
+  transacteeId       String               @map("transactee_id") @db.Uuid
+  kind               TransactionKind
+  category           TransactionCategory?
+  /// Positive; negative only in a reversing group (trigger). `kind` says which way it counts.
+  amountCents        Int                  @map("amount_cents")
+  /// Projects only (check constraint): who billed or was paid.
+  vendorId           String?              @map("vendor_id") @db.Uuid
+  vendor             Vendor?              @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  /// What the money belongs to, e.g. a special assessment.
+  fundingDirectiveId String?              @map("funding_directive_id") @db.Uuid
+  fundingDirective   FundingDirective?    @relation(fields: [fundingDirectiveId], references: [id], onDelete: Restrict)
+  /// Charges only.
+  dueDate            DateTime?            @map("due_date") @db.Date
+  /// What it is for. Required for a charge (check constraint).
+  description        String?
+  notes              String?
+  /// The person it is tied to, e.g. who is responsible for a violation fine. The unit still owes it.
+  personId           String?              @map("person_id") @db.Uuid
+  person             Person?              @relation(fields: [personId], references: [id], onDelete: SetNull)
+  /// Payments only: who paid, as plain text (the payer may not be in the system).
+  paidBy             String?              @map("paid_by")
+  /// Payments only.
+  method             PaymentMethod?
+  /// The charge this pays, of the same unit or project (trigger).
+  appliesToId        String?              @map("applies_to_id") @db.Uuid
+  /// NoAction: a charge and its payment can go together, but a charge can't be deleted on its own.
+  appliesTo          Transaction?         @relation("AppliesTo", fields: [appliesToId], references: [id], onDelete: NoAction)
+  appliedBy          Transaction[]        @relation("AppliesTo")
+  taggings           Tagging[]
+  createdAt          DateTime             @default(now()) @map("created_at")
+  updatedAt          DateTime             @updatedAt @map("updated_at")
+
+  @@index([transacteeType, transacteeId])
+  @@index([groupId])
+  @@index([vendorId])
+  @@index([fundingDirectiveId])
   @@index([personId])
   @@index([appliesToId])
-  @@map("unit_transactions")
+  @@map("transactions")
+}
+
+/// Where money comes from: a special assessment, a budget, reserves.
+model FundingDirective {
+  id                  String           @id @default(uuid()) @db.Uuid
+  name                String
+  /// Above 0 (check constraint).
+  amountCents         Int              @map("amount_cents")
+  description         String?
+  /// The totals are kept up to date by triggers on transactions; never set them by hand.
+  /// Units: charged and collected. Projects: billed and spent.
+  unitChargedCents    Int              @default(0) @map("unit_charged_cents")
+  unitPaidCents       Int              @default(0) @map("unit_paid_cents")
+  projectChargedCents Int              @default(0) @map("project_charged_cents")
+  projectPaidCents    Int              @default(0) @map("project_paid_cents")
+  projects            ProjectFunding[]
+  transactions        Transaction[]
+  createdAt           DateTime         @default(now()) @map("created_at")
+  updatedAt           DateTime         @updatedAt @map("updated_at")
+
+  @@map("funding_directives")
+}
+
+/// A directive that pays for a project.
+model ProjectFunding {
+  id                 String           @id @default(uuid()) @db.Uuid
+  projectId          String           @map("project_id") @db.Uuid
+  project            Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  fundingDirectiveId String           @map("funding_directive_id") @db.Uuid
+  fundingDirective   FundingDirective @relation(fields: [fundingDirectiveId], references: [id], onDelete: Cascade)
+  createdAt          DateTime         @default(now()) @map("created_at")
+  updatedAt          DateTime         @updatedAt @map("updated_at")
+
+  @@unique([projectId, fundingDirectiveId])
+  @@index([fundingDirectiveId])
+  @@map("project_funding")
 }
 
 /// A sign-in link: whoever opens it is signed in as a guest (not an admin) who can view the whole site,
@@ -311,6 +397,237 @@ model CommitteeMember {
   @@map("committee_members")
 }
 
+enum ProjectStatus {
+  PENDING
+  ACTIVE
+  COMPLETED
+  CLOSED
+  CANCELLED
+}
+
+/// A building project, e.g. a roof replacement. Its work is split into workflows.
+model Project {
+  id                 String             @id @default(uuid()) @db.Uuid
+  /// Restrict: a building can't be deleted while it has projects.
+  buildingId         String             @map("building_id") @db.Uuid
+  building           Building           @relation(fields: [buildingId], references: [id], onDelete: Restrict)
+  /// Used in the website's URL, e.g. "roof-replacement". Lowercase slug (check constraint).
+  slug               String             @unique
+  name               String
+  summary            String
+  /// Set by people, never by the database.
+  status             ProjectStatus      @default(ACTIVE)
+  projectedStartDate DateTime?          @map("projected_start_date") @db.Date
+  /// Not before projectedStartDate (check constraint). Null: an ongoing project.
+  projectedEndDate   DateTime?          @map("projected_end_date") @db.Date
+  actualStartDate    DateTime?          @map("actual_start_date") @db.Date
+  /// Not before actualStartDate (check constraint).
+  actualEndDate      DateTime?          @map("actual_end_date") @db.Date
+  /// Repeats when set (first three or none, check constraint): due on this date, then every so many units.
+  repeatStartDate    DateTime?          @map("repeat_start_date") @db.Date
+  repeatEvery        Int?               @map("repeat_every")
+  repeatUnit         RepeatUnit?        @map("repeat_unit")
+  /// Monthly or yearly only: 1 to 4 for the first to fourth of the start date\'s weekday, -1 for the last.
+  repeatWeek         Int?               @map("repeat_week")
+  /// Kept up to date by triggers on transactions; never set them by hand.
+  chargedCents       Int                @default(0) @map("charged_cents")
+  paidCents          Int                @default(0) @map("paid_cents")
+  workflows          Workflow[]
+  vendorAssignments  VendorAssignment[]
+  funding            ProjectFunding[]
+  taggings           Tagging[]
+  completions        Completion[]
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
+
+  @@index([buildingId])
+  @@map("projects")
+}
+
+/// A part of a project, made of steps. A project's workflows form one line: each follows at most one
+/// other. The database rejects circles (trigger).
+model Workflow {
+  id                 String             @id @default(uuid()) @db.Uuid
+  projectId          String             @map("project_id") @db.Uuid
+  project            Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  name               String
+  description        String?
+  projectedStartDate DateTime?          @map("projected_start_date") @db.Date
+  /// Not before projectedStartDate (check constraint).
+  projectedEndDate   DateTime?          @map("projected_end_date") @db.Date
+  actualStartDate    DateTime?          @map("actual_start_date") @db.Date
+  /// Not before actualStartDate (check constraint). Set = completed.
+  actualEndDate      DateTime?          @map("actual_end_date") @db.Date
+  /// Repeats when set (first three or none, check constraint): due on this date, then every so many units.
+  repeatStartDate    DateTime?          @map("repeat_start_date") @db.Date
+  repeatEvery        Int?               @map("repeat_every")
+  repeatUnit         RepeatUnit?        @map("repeat_unit")
+  /// Monthly or yearly only: 1 to 4 for the first to fourth of the start date\'s weekday, -1 for the last.
+  repeatWeek         Int?               @map("repeat_week")
+  /// The workflow before this one, in the same project. Null for the project's first workflow.
+  parentId           String?            @map("parent_id") @db.Uuid
+  parent             Workflow?          @relation("WorkflowLine", fields: [projectId, parentId], references: [projectId, id], onDelete: NoAction, onUpdate: NoAction)
+  child              Workflow?          @relation("WorkflowLine")
+  /// True: this workflow can't be completed until its parent is.
+  parentRequired     Boolean            @default(true) @map("parent_required")
+  /// Hidden from lists by default. Keeps its place in the line, but no longer holds back the next workflow.
+  archivedAt         DateTime?          @map("archived_at")
+  steps              WorkflowStep[]
+  vendorAssignments  VendorAssignment[]
+  completions        Completion[]
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
+
+  @@unique([projectId, id])
+  /// Two nulls count as equal and it's checked at commit (see the projects migration): one first
+  /// workflow per project, one child per workflow.
+  @@unique([projectId, parentId])
+  @@unique([projectId, name])
+  @@map("workflows")
+}
+
+/// A step of a workflow. The steps before it are in step_parents; exactly one step has none (trigger).
+model WorkflowStep {
+  id                 String             @id @default(uuid()) @db.Uuid
+  workflowId         String             @map("workflow_id") @db.Uuid
+  workflow           Workflow           @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  name               String
+  description        String?
+  projectedStartDate DateTime?          @map("projected_start_date") @db.Date
+  /// Not before projectedStartDate (check constraint).
+  projectedEndDate   DateTime?          @map("projected_end_date") @db.Date
+  actualStartDate    DateTime?          @map("actual_start_date") @db.Date
+  /// Not before actualStartDate (check constraint). Set = done.
+  actualEndDate      DateTime?          @map("actual_end_date") @db.Date
+  /// Repeats when set (first three or none, check constraint): due on this date, then every so many units.
+  repeatStartDate    DateTime?          @map("repeat_start_date") @db.Date
+  repeatEvery        Int?               @map("repeat_every")
+  repeatUnit         RepeatUnit?        @map("repeat_unit")
+  /// Monthly or yearly only: 1 to 4 for the first to fourth of the start date\'s weekday, -1 for the last.
+  repeatWeek         Int?               @map("repeat_week")
+  /// Display order among steps side by side.
+  sortOrder          Int                @default(0) @map("sort_order")
+  parents            StepParent[]       @relation("StepToParents")
+  children           StepParent[]       @relation("ParentToSteps")
+  vendorAssignments  VendorAssignment[]
+  completions        Completion[]
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
+
+  @@unique([workflowId, id])
+  @@unique([workflowId, name])
+  @@map("workflow_steps")
+}
+
+/// Link table: a step comes after a parent step of the same workflow. The database rejects circles (trigger).
+model StepParent {
+  id         String       @id @default(uuid()) @db.Uuid
+  /// Repeated from the steps so the foreign keys keep both of them in the same workflow.
+  workflowId String       @map("workflow_id") @db.Uuid
+  stepId     String       @map("step_id") @db.Uuid
+  step       WorkflowStep @relation("StepToParents", fields: [workflowId, stepId], references: [workflowId, id], onDelete: Cascade)
+  parentId   String       @map("parent_id") @db.Uuid
+  parent     WorkflowStep @relation("ParentToSteps", fields: [workflowId, parentId], references: [workflowId, id], onDelete: Cascade)
+  /// True: the step can't be done until this parent is.
+  isRequired Boolean      @default(true) @map("is_required")
+  createdAt  DateTime     @default(now()) @map("created_at")
+  updatedAt  DateTime     @updatedAt @map("updated_at")
+
+  @@unique([stepId, parentId])
+  @@index([workflowId, stepId])
+  @@index([workflowId, parentId])
+  @@map("step_parents")
+}
+
+/// A company or person the building hires. Kept as a directory: archived rather than deleted once it has worked here.
+model Vendor {
+  id           String             @id @default(uuid()) @db.Uuid
+  name         String
+  contactName  String?            @map("contact_name")
+  email        String?
+  phone        String?
+  website      String?
+  street       String?
+  city         String?
+  state        String?
+  zip          String?
+  notes        String?
+  /// Hidden from lists by default and can't get new assignments; past ones stay.
+  archivedAt   DateTime?          @map("archived_at")
+  /// Kept up to date by triggers on transactions; never set them by hand.
+  chargedCents Int                @default(0) @map("charged_cents")
+  paidCents    Int                @default(0) @map("paid_cents")
+  credentials  VendorCredential[]
+  assignments  VendorAssignment[]
+  transactions Transaction[]
+  taggings     Tagging[]
+  createdAt    DateTime           @default(now()) @map("created_at")
+  updatedAt    DateTime           @updatedAt @map("updated_at")
+
+  @@index([name])
+  @@index([archivedAt])
+  @@map("vendors")
+}
+
+enum VendorCredentialType {
+  LICENSE
+  CERTIFICATION
+  INSURANCE
+  OTHER
+}
+
+/// A vendor's license, certification or insurance policy.
+model VendorCredential {
+  id            String               @id @default(uuid()) @db.Uuid
+  vendorId      String               @map("vendor_id") @db.Uuid
+  vendor        Vendor               @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  type          VendorCredentialType
+  name          String
+  issuer        String?
+  /// License or policy number.
+  number        String?
+  issuedDate    DateTime?            @map("issued_date") @db.Date
+  /// Not before issuedDate (check constraint).
+  expiresDate   DateTime?            @map("expires_date") @db.Date
+  /// Insurance only. Not negative (check constraint).
+  coverageCents BigInt?              @map("coverage_cents")
+  notes         String?
+  createdAt     DateTime             @default(now()) @map("created_at")
+  updatedAt     DateTime             @updatedAt @map("updated_at")
+
+  @@index([vendorId])
+  @@index([expiresDate])
+  @@map("vendor_credentials")
+}
+
+/// A vendor working on a project (workflow and step null), one of its workflows, or one step.
+/// The foreign keys keep the workflow in the project and the step in the workflow.
+model VendorAssignment {
+  id         String        @id @default(uuid()) @db.Uuid
+  /// Restrict: a vendor with assignments is archived, not deleted.
+  vendorId   String        @map("vendor_id") @db.Uuid
+  vendor     Vendor        @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  projectId  String        @map("project_id") @db.Uuid
+  project    Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  workflowId String?       @map("workflow_id") @db.Uuid
+  workflow   Workflow?     @relation(fields: [projectId, workflowId], references: [projectId, id], onDelete: Cascade)
+  /// Needs workflowId (check constraint).
+  stepId     String?       @map("step_id") @db.Uuid
+  step       WorkflowStep? @relation(fields: [workflowId, stepId], references: [workflowId, id], onDelete: Cascade)
+  /// What the vendor does there, e.g. "Roofing contractor".
+  role       String
+  startDate  DateTime?     @map("start_date") @db.Date
+  /// Set when the vendor stops or is replaced; the row stays as history.
+  endDate    DateTime?     @map("end_date") @db.Date
+  createdAt  DateTime      @default(now()) @map("created_at")
+  updatedAt  DateTime      @updatedAt @map("updated_at")
+
+  @@index([vendorId])
+  @@index([projectId, workflowId])
+  @@index([workflowId, stepId])
+  @@map("vendor_assignments")
+}
+
 model Announcement {
   id        String   @id @default(uuid()) @db.Uuid
   date      DateTime @db.Date
@@ -333,6 +650,10 @@ enum DocumentResourceType {
   PERSON
   BUILDING
   COMMITTEE
+  PROJECT
+  VENDOR
+  TRANSACTION_GROUP
+  TRANSACTION
 }
 
 /// What a document is about. Separate from `kind` (a file or a link).
@@ -358,7 +679,7 @@ model Document {
   url             String
   /// Order within the path (ascending).
   sortOrder       Int                   @default(0) @map("sort_order")
-  /// The unit, person, building or committee the document belongs to; both null for a generic document.
+  /// What the document belongs to, e.g. a unit or a project; both null for a generic document.
   /// Polymorphic, so no foreign key: the API checks the record exists and blocks deleting it.
   resourceType    DocumentResourceType? @map("resource_type")
   resourceId      String?               @map("resource_id") @db.Uuid
@@ -366,6 +687,7 @@ model Document {
   archivedAt      DateTime?             @map("archived_at")
   /// Set by deleteDocument. The API treats it as gone everywhere; the row and its file are kept.
   deletedAt       DateTime?             @map("deleted_at")
+  taggings        Tagging[]
   createdAt       DateTime              @default(now()) @map("created_at")
   updatedAt       DateTime              @updatedAt @map("updated_at")
 
@@ -392,4 +714,102 @@ model DocumentSection {
 
   @@index([documentId, sortOrder])
   @@map("document_sections")
+}
+
+/// A label for projects, vendors, documents and transactions.
+model Tag {
+  id          String    @id @default(uuid()) @db.Uuid
+  /// Unique, ignoring case (index tags_name_key on lower(name)).
+  name        String
+  description String?
+  /// Hidden from the list by default and can't be added to more records; it stays on the ones it's on.
+  archivedAt  DateTime? @map("archived_at")
+  taggings    Tagging[]
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@map("tags")
+}
+
+/// One tag on one record: exactly one of the record columns is set (check constraint). A new taggable
+/// model gets its own column here. Deleted with its record.
+model Tagging {
+  id            String       @id @default(uuid()) @db.Uuid
+  tagId         String       @map("tag_id") @db.Uuid
+  /// Restrict: a tag in use can't be deleted.
+  tag           Tag          @relation(fields: [tagId], references: [id], onDelete: Restrict)
+  projectId     String?      @map("project_id") @db.Uuid
+  project       Project?     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  vendorId      String?      @map("vendor_id") @db.Uuid
+  vendor        Vendor?      @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  documentId    String?      @map("document_id") @db.Uuid
+  document      Document?    @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  transactionId String?      @map("transaction_id") @db.Uuid
+  transaction   Transaction? @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
+
+  @@unique([projectId, tagId])
+  @@unique([vendorId, tagId])
+  @@unique([documentId, tagId])
+  @@unique([transactionId, tagId])
+  @@index([tagId])
+  @@map("taggings")
+}
+
+/// What can have notes.
+enum NotableType {
+  PROJECT
+}
+
+/// A note an admin wrote on a record. A record can have many; each note is on exactly one.
+model Note {
+  id          String      @id @default(uuid()) @db.Uuid
+  /// What it's on. Polymorphic, so triggers do a foreign key's job: the record exists, and its notes
+  /// are deleted with it.
+  notableType NotableType @map("notable_type")
+  notableId   String      @map("notable_id") @db.Uuid
+  /// Who wrote it. Restrict: an account that wrote notes can't be deleted.
+  userId      String      @map("user_id") @db.Uuid
+  user        User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  body        String
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  @@index([notableType, notableId, createdAt])
+  @@index([userId])
+  @@map("notes")
+}
+
+enum RepeatUnit {
+  DAY
+  WEEK
+  MONTH
+  YEAR
+}
+
+/// One due date of a repeating project, workflow or step, done. Exactly one of the record columns is
+/// set (check constraint). Deleted with its record.
+model Completion {
+  id            String        @id @default(uuid()) @db.Uuid
+  projectId     String?       @map("project_id") @db.Uuid
+  project       Project?      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  workflowId    String?       @map("workflow_id") @db.Uuid
+  workflow      Workflow?     @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  stepId        String?       @map("step_id") @db.Uuid
+  step          WorkflowStep? @relation(fields: [stepId], references: [id], onDelete: Cascade)
+  dueDate       DateTime      @map("due_date") @db.Date
+  /// When it was really done, before or after the due date.
+  completedDate DateTime      @map("completed_date") @db.Date
+  /// The admin who marked it.
+  markedById    String?       @map("marked_by_id") @db.Uuid
+  markedBy      User?         @relation(fields: [markedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  @@unique([projectId, dueDate])
+  @@unique([workflowId, dueDate])
+  @@unique([stepId, dueDate])
+  @@index([markedById])
+  @@map("completions")
 }

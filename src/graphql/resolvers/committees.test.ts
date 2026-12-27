@@ -46,6 +46,9 @@ const overlapping = (start: Date, end: Date | null) => ({
   ],
 })
 
+/** "Current" seats: not ended, whether or not they've started. */
+const notEndedBy = (date: Date) => ({ OR: [{ endDate: null }, { endDate: { gte: date } }] })
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2027-03-15T15:30:00.000Z'))
@@ -485,7 +488,7 @@ describe('Committee fields', () => {
       mockContext(prisma),
     )
     expect(members).toHaveBeenCalledWith({
-      where: { ...overlapping(day('2028-01-01'), day('2028-01-01')), person: { archivedAt: null } },
+      where: { ...notEndedBy(day('2028-01-01')), person: { archivedAt: null } },
       include: { person: true, role: true },
       orderBy: [{ role: { sortOrder: 'asc' } }, { person: { name: 'asc' } }],
     })
@@ -594,7 +597,7 @@ describe('person committee fields', () => {
     expect(prisma.person.findUnique).not.toHaveBeenCalled()
   })
 
-  it('committeeMemberships(current) only counts seats serving today on running committees', async () => {
+  it('committeeMemberships(current) counts seats that have not ended, on committees that have not ended', async () => {
     const prisma = mockPrisma()
     const seats = mockRelation(prisma.person, 'committeeMemberships', [])
     await run(
@@ -606,13 +609,10 @@ describe('person committee fields', () => {
     const today = day('2027-03-15')
     expect(seats).toHaveBeenCalledWith({
       where: {
-        ...overlapping(today, today),
-        committee: {
-          startDate: { lte: today },
-          OR: [{ endDate: null }, { endDate: { gte: today } }],
-        },
+        ...notEndedBy(today),
+        committee: notEndedBy(today),
       },
-      include: { role: true },
+      include: { role: true, committee: true },
       orderBy: [{ committee: { type: 'asc' } }, { role: { sortOrder: 'asc' } }],
     })
     await run(
@@ -622,5 +622,28 @@ describe('person committee fields', () => {
       mockContext(prisma),
     )
     expect(seats).toHaveBeenLastCalledWith(expect.objectContaining({ where: {} }))
+  })
+
+  it('committeeMemberships(current) keeps only the current committee of each type', async () => {
+    const prisma = mockPrisma()
+    const next = { ...board, id: 'c-next', startDate: day('2028-01-01') }
+    const seats = [
+      { id: 's1', committee: board },
+      { id: 's2', committee: next },
+      { id: 's3', committee: disciplinary },
+    ]
+    mockRelation(prisma.person, 'committeeMemberships', seats)
+    prisma.committee.findFirst.mockImplementation(({ where }: { where: { type: string } }) =>
+      Promise.resolve(where.type === 'BOARD' ? board : disciplinary),
+    )
+    await expect(
+      run(
+        personCommitteeFields.committeeMemberships,
+        { id: 'p1' },
+        { current: true },
+        mockContext(prisma),
+      ),
+    ).resolves.toEqual([seats[0], seats[2]])
+    expect(prisma.committee.findFirst).toHaveBeenCalledTimes(2)
   })
 })

@@ -1,0 +1,452 @@
+{
+  "tags": [
+    {
+      "name": "Roof",
+      "description": "Roof and drainage"
+    },
+    {
+      "name": "Pool"
+    },
+    {
+      "name": "Landscaping"
+    },
+    {
+      "name": "Elevator"
+    },
+    {
+      "name": "Safety",
+      "description": "Inspections and code requirements"
+    }
+  ],
+  "vendors": [
+    {
+      "key": "roofing",
+      "name": "Sample Roofing Co.",
+      "contactName": "Alex Sample",
+      "email": "roofing@example.com",
+      "phone": "305-555-0101",
+      "website": "https://example.com/",
+      "street": "100 Example St",
+      "city": "Miami",
+      "state": "FL",
+      "zip": "33101",
+      "notes": "Fake company, for development only.",
+      "tags": ["Roof"],
+      "credentials": [
+        {
+          "type": "LICENSE",
+          "name": "Roofing contractor license",
+          "issuer": "Example State Board",
+          "number": "SAMPLE-0001",
+          "expiresDate": "2028-08-31"
+        },
+        {
+          "type": "INSURANCE",
+          "name": "General liability",
+          "issuer": "Example Insurance",
+          "number": "SAMPLE-POL-1",
+          "issuedDate": "2026-10-01",
+          "expiresDate": "2027-09-30",
+          "coverageCents": 200000000
+        }
+      ]
+    },
+    {
+      "key": "engineering",
+      "name": "Sample Engineering",
+      "contactName": "Jordan Example",
+      "email": "engineering@example.com",
+      "phone": "305-555-0102",
+      "tags": ["Roof", "Safety"],
+      "credentials": [
+        {
+          "type": "CERTIFICATION",
+          "name": "Structural engineer",
+          "number": "SAMPLE-0002",
+          "expiresDate": "2026-11-30"
+        }
+      ]
+    },
+    {
+      "key": "pool",
+      "name": "Sample Pool Service",
+      "email": "pool@example.com",
+      "phone": "305-555-0103",
+      "tags": ["Pool"]
+    },
+    {
+      "key": "garden",
+      "name": "Sample Gardens",
+      "email": "gardens@example.com",
+      "phone": "305-555-0104",
+      "tags": ["Landscaping"]
+    },
+    {
+      "key": "elevator",
+      "name": "Sample Elevators",
+      "email": "elevators@example.com",
+      "phone": "305-555-0105",
+      "tags": ["Elevator", "Safety"]
+    }
+  ],
+  "fundingDirectives": [
+    {
+      "key": "assessment",
+      "name": "Sample roof assessment",
+      "amountCents": 12000000,
+      "description": "Fake special assessment for the roof."
+    },
+    {
+      "key": "reserves",
+      "name": "Sample reserves",
+      "amountCents": 5000000
+    },
+    {
+      "key": "budget",
+      "name": "Sample 2027 operating budget",
+      "amountCents": 3000000
+    }
+  ],
+  "projects": [
+    {
+      "slug": "sample-roof-replacement",
+      "name": "Sample: Roof replacement",
+      "summary": "Fake project with several workflows, funding and payments.",
+      "projectedStartDate": "2026-11-01",
+      "projectedEndDate": "2027-06-30",
+      "actualStartDate": "2026-11-05",
+      "tags": ["Roof"],
+      "funding": ["assessment", "reserves"],
+      "notes": ["Three bids received.", "The board chose Sample Roofing Co."],
+      "vendors": [
+        {
+          "vendor": "roofing",
+          "role": "Roofing contractor",
+          "startDate": "2026-11-20"
+        }
+      ],
+      "workflows": [
+        {
+          "name": "Planning",
+          "projectedStartDate": "2026-11-01",
+          "projectedEndDate": "2026-12-15",
+          "actualStartDate": "2026-11-05",
+          "actualEndDate": "2026-12-10",
+          "steps": [
+            {
+              "name": "Inspect the roof",
+              "actualEndDate": "2026-11-12",
+              "vendors": [
+                {
+                  "vendor": "engineering",
+                  "role": "Structural engineer"
+                }
+              ]
+            },
+            {
+              "name": "Collect bids",
+              "actualEndDate": "2026-11-18",
+              "after": [
+                {
+                  "step": "Inspect the roof"
+                }
+              ]
+            },
+            {
+              "name": "Board approval",
+              "actualEndDate": "2026-12-10",
+              "after": [
+                {
+                  "step": "Collect bids"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Construction",
+          "projectedStartDate": "2027-01-15",
+          "projectedEndDate": "2027-05-31",
+          "steps": [
+            {
+              "name": "Pull the permit",
+              "projectedEndDate": "2027-01-31"
+            },
+            {
+              "name": "Order materials",
+              "sortOrder": 1,
+              "projectedEndDate": "2027-02-15",
+              "after": [
+                {
+                  "step": "Pull the permit",
+                  "required": false
+                }
+              ]
+            },
+            {
+              "name": "Remove the old roof",
+              "sortOrder": 2,
+              "projectedEndDate": "2027-03-15",
+              "after": [
+                {
+                  "step": "Pull the permit"
+                }
+              ]
+            },
+            {
+              "name": "Install the new roof",
+              "projectedEndDate": "2027-05-31",
+              "after": [
+                {
+                  "step": "Order materials"
+                },
+                {
+                  "step": "Remove the old roof"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Closeout",
+          "projectedEndDate": "2027-06-30",
+          "steps": [
+            {
+              "name": "Final inspection",
+              "projectedEndDate": "2027-06-15",
+              "vendors": [
+                {
+                  "vendor": "engineering",
+                  "role": "Inspector"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "slug": "sample-pool-care",
+      "name": "Sample: Pool care",
+      "summary": "Fake ongoing project that repeats every week.",
+      "actualStartDate": "2026-12-07",
+      "repeat": {
+        "startDate": "2026-12-07",
+        "frequency": "WEEKLY",
+        "done": [
+          {
+            "due": "2026-12-07"
+          },
+          {
+            "due": "2026-12-14",
+            "completed": "2026-12-16"
+          }
+        ]
+      },
+      "tags": ["Pool"],
+      "funding": ["budget"],
+      "vendors": [
+        {
+          "vendor": "pool",
+          "role": "Pool service"
+        }
+      ]
+    },
+    {
+      "slug": "sample-landscaping",
+      "name": "Sample: Landscaping",
+      "summary": "Fake ongoing project whose steps repeat on their own schedules.",
+      "actualStartDate": "2026-10-01",
+      "tags": ["Landscaping"],
+      "funding": ["budget"],
+      "vendors": [
+        {
+          "vendor": "garden",
+          "role": "Landscaper"
+        }
+      ],
+      "workflows": [
+        {
+          "name": "Garden upkeep",
+          "steps": [
+            {
+              "name": "Mow and trim",
+              "repeat": {
+                "startDate": "2026-12-01",
+                "frequency": "EVERY_TWO_WEEKS",
+                "done": [
+                  {
+                    "due": "2026-12-01"
+                  },
+                  {
+                    "due": "2026-12-15"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "Fertilize",
+              "after": [
+                {
+                  "step": "Mow and trim",
+                  "required": false
+                }
+              ],
+              "repeat": {
+                "startDate": "2026-10-31",
+                "frequency": "QUARTERLY",
+                "done": [
+                  {
+                    "due": "2026-10-31"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "slug": "sample-elevator-maintenance",
+      "name": "Sample: Elevator maintenance",
+      "summary": "Fake project with a monthly service and a yearly inspection.",
+      "actualStartDate": "2026-01-15",
+      "tags": ["Elevator", "Safety"],
+      "funding": ["budget"],
+      "vendors": [
+        {
+          "vendor": "elevator",
+          "role": "Elevator service"
+        }
+      ],
+      "workflows": [
+        {
+          "name": "Service",
+          "repeat": {
+            "startDate": "2026-10-15",
+            "frequency": "MONTHLY",
+            "done": [
+              {
+                "due": "2026-10-15"
+              },
+              {
+                "due": "2026-11-15",
+                "completed": "2026-11-17"
+              }
+            ]
+          }
+        },
+        {
+          "name": "Safety inspection",
+          "parentRequired": false,
+          "repeat": {
+            "startDate": "2027-03-01",
+            "frequency": "YEARLY",
+            "on": "SAME_WEEKDAY"
+          }
+        }
+      ]
+    },
+    {
+      "slug": "sample-lobby-painting",
+      "name": "Sample: Lobby painting",
+      "summary": "Fake project that hasn't started.",
+      "status": "PENDING",
+      "projectedStartDate": "2027-08-01",
+      "projectedEndDate": "2027-08-31"
+    }
+  ],
+  "transactionGroups": [
+    {
+      "date": "2026-11-12",
+      "description": "Sample: roof inspection",
+      "reference": "SAMPLE-INV-1",
+      "transactions": [
+        {
+          "key": "inspection",
+          "project": "sample-roof-replacement",
+          "kind": "CHARGE",
+          "amountCents": 450000,
+          "description": "Roof inspection and report",
+          "vendor": "engineering",
+          "funding": "reserves",
+          "dueDate": "2026-12-12",
+          "tags": ["Safety"]
+        }
+      ]
+    },
+    {
+      "date": "2026-11-30",
+      "description": "Sample: check for the inspection",
+      "reference": "SAMPLE-1001",
+      "transactions": [
+        {
+          "project": "sample-roof-replacement",
+          "kind": "PAYMENT",
+          "amountCents": 450000,
+          "vendor": "engineering",
+          "funding": "reserves",
+          "method": "CHECK",
+          "appliesTo": "inspection"
+        }
+      ]
+    },
+    {
+      "date": "2026-12-15",
+      "description": "Sample: roof contract",
+      "reference": "SAMPLE-INV-2",
+      "transactions": [
+        {
+          "key": "deposit",
+          "project": "sample-roof-replacement",
+          "kind": "CHARGE",
+          "amountCents": 3000000,
+          "description": "Deposit",
+          "vendor": "roofing",
+          "funding": "assessment",
+          "tags": ["Roof"]
+        },
+        {
+          "project": "sample-roof-replacement",
+          "kind": "CHARGE",
+          "amountCents": 1200000,
+          "description": "Materials",
+          "vendor": "roofing",
+          "funding": "assessment",
+          "tags": ["Roof"]
+        }
+      ]
+    },
+    {
+      "date": "2026-12-20",
+      "description": "Sample: part of the deposit",
+      "reference": "SAMPLE-1002",
+      "transactions": [
+        {
+          "project": "sample-roof-replacement",
+          "kind": "PAYMENT",
+          "amountCents": 1500000,
+          "vendor": "roofing",
+          "funding": "assessment",
+          "method": "CHECK",
+          "appliesTo": "deposit"
+        }
+      ]
+    },
+    {
+      "date": "2026-12-01",
+      "description": "Sample: December pool service",
+      "transactions": [
+        {
+          "project": "sample-pool-care",
+          "kind": "CHARGE",
+          "amountCents": 40000,
+          "description": "December pool service",
+          "vendor": "pool",
+          "funding": "budget",
+          "dueDate": "2026-12-31"
+        }
+      ]
+    }
+  ]
+}

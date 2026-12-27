@@ -9,7 +9,7 @@ import { userQueries } from './users.ts'
 // Private data for a caller who may read shared data only (not an admin, not their unit or person).
 const restricted = (prisma: ReturnType<typeof mockPrisma>) =>
   mockContext(prisma, { access: denyAll() })
-const unit = { id: 'u1' }
+const unit = { id: 'u1', chargedCents: 5000, paidCents: 0 }
 const person = { id: 'p2' }
 
 describe('read rules', () => {
@@ -19,7 +19,7 @@ describe('read rules', () => {
     await expect(run(Unit.balanceCents, unit, {}, context)).resolves.toBeNull()
     await expect(run(Unit.transactions, unit, {}, context)).resolves.toEqual([])
     await expect(run(Unit.documents, unit, {}, context)).resolves.toEqual([])
-    expect(prisma.unit.findUnique).not.toHaveBeenCalled()
+    expect(context.transactionsByTransactee).not.toHaveBeenCalled()
     expect(context.documentsByResource).not.toHaveBeenCalled()
     expect(context.access.canReadUnit).toHaveBeenCalledWith('u1')
   })
@@ -33,16 +33,20 @@ describe('read rules', () => {
     expect(context.access.canReadPerson).toHaveBeenCalledWith('p2')
   })
 
-  it("make another unit's ledger entry FORBIDDEN; a missing one is still null", async () => {
+  it("make another unit's transaction FORBIDDEN; a missing one is still null", async () => {
     const prisma = mockPrisma()
-    prisma.unitTransaction.findUnique.mockResolvedValueOnce({ id: 't1', unitId: 'u1' })
+    prisma.transaction.findUnique.mockResolvedValueOnce({
+      id: 't1',
+      transacteeType: 'UNIT',
+      transacteeId: 'u1',
+    })
     await expectGraphQLError(
-      run(transactionQueries.unitTransaction, {}, { id: 't1' }, restricted(prisma)),
+      run(transactionQueries.transaction, {}, { id: 't1' }, restricted(prisma)),
       'FORBIDDEN',
     )
-    prisma.unitTransaction.findUnique.mockResolvedValueOnce(null)
+    prisma.transaction.findUnique.mockResolvedValueOnce(null)
     await expect(
-      run(transactionQueries.unitTransaction, {}, { id: 'none' }, restricted(prisma)),
+      run(transactionQueries.transaction, {}, { id: 'none' }, restricted(prisma)),
     ).resolves.toBeNull()
   })
 
@@ -70,7 +74,61 @@ describe('read rules', () => {
     expect(context.access[check]).toHaveBeenCalledWith('r1')
   })
 
-  it.each(['BUILDING', 'COMMITTEE'])(
+  it("leave a project's transactions open to signed-in users", async () => {
+    const prisma = mockPrisma()
+    const transaction = { id: 't1', transacteeType: 'PROJECT', transacteeId: 'pr1' }
+    prisma.transaction.findUnique.mockResolvedValue(transaction)
+    await expect(
+      run(transactionQueries.transaction, {}, { id: 't1' }, restricted(prisma)),
+    ).resolves.toBe(transaction)
+  })
+
+  it.each([
+    ['UNIT', 'FORBIDDEN'],
+    ['PROJECT', null],
+  ])(
+    "give a %s transaction's documents the transaction's own rule",
+    async (transacteeType, code) => {
+      const prisma = mockPrisma()
+      const owned = { id: 'd1', resourceType: 'TRANSACTION', resourceId: 't1' }
+      prisma.document.findFirst.mockResolvedValue(owned)
+      prisma.transaction.findUnique.mockResolvedValue({ transacteeType, transacteeId: 'x1' })
+      const read = run(documentQueries.document, {}, { id: 'd1' }, restricted(prisma))
+      if (code) await expectGraphQLError(read, code)
+      else await expect(read).resolves.toBe(owned)
+    },
+  )
+
+  it('hide the documents of a transaction that is gone', async () => {
+    const prisma = mockPrisma()
+    prisma.transaction.findUnique.mockResolvedValue(null)
+    await expect(
+      run(
+        documentQueries.resourceDocuments,
+        {},
+        { resourceType: 'TRANSACTION', resourceId: 't1' },
+        restricted(prisma),
+      ),
+    ).resolves.toEqual([])
+  })
+
+  it('make transaction groups and their documents admin-only', async () => {
+    const prisma = mockPrisma()
+    const context = restricted(prisma)
+    const resource = { resourceType: 'TRANSACTION_GROUP', resourceId: 'g1' }
+    prisma.document.findFirst.mockResolvedValue({ id: 'd1', ...resource })
+    for (const promise of [
+      run(transactionQueries.transactionGroups, {}, {}, context),
+      run(transactionQueries.transactionGroup, {}, { id: 'g1' }, context),
+      run(documentQueries.document, {}, { id: 'd1' }, context),
+    ]) {
+      await expectGraphQLError(promise, 'FORBIDDEN')
+    }
+    await expect(run(documentQueries.resourceDocuments, {}, resource, context)).resolves.toEqual([])
+    expect(prisma.transactionGroup.findMany).not.toHaveBeenCalled()
+  })
+
+  it.each(['BUILDING', 'COMMITTEE', 'PROJECT', 'VENDOR'])(
     'leave %s documents open to signed-in users',
     async (resourceType) => {
       const prisma = mockPrisma()

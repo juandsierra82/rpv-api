@@ -7,8 +7,15 @@ import type {
   CommitteeType,
   DocumentKind,
   DocumentType,
+  Prisma,
   ResidentType,
 } from '../src/generated/prisma/client.ts'
+import {
+  countProjectData,
+  hasProjectData,
+  seedProjects,
+  type SeedProjectData,
+} from './seedProjects.ts'
 
 interface SeedPerson {
   /** Referenced by units and users in the same file. */
@@ -87,8 +94,8 @@ interface SeedCommitteeMember {
   endDate?: string
 }
 
-interface SeedData {
-  /** The building every unit and committee in the file belongs to. */
+interface SeedBase {
+  /** The building every unit, committee and project in the file belongs to. */
   building: SeedBuilding
   people: SeedPerson[]
   units: SeedUnit[]
@@ -98,6 +105,9 @@ interface SeedData {
   committees?: SeedCommittee[]
   committeeMembers?: SeedCommitteeMember[]
 }
+
+/** The base data, project data, or both. Project data alone goes to the building already there. */
+type SeedData = (SeedBase | { building?: undefined }) & SeedProjectData
 
 const date = (value: string | undefined) => (value ? new Date(`${value}T00:00:00.000Z`) : null)
 
@@ -109,8 +119,136 @@ if (!file) {
 const data = JSON.parse(readFileSync(file, 'utf8')) as SeedData
 const prisma = createPrismaClient(env.databaseUrl, false)
 
+/** The building with its people, units, documents, users and committees. Returns its id. */
+async function seedBase(tx: Prisma.TransactionClient, data: SeedBase): Promise<string> {
+  const personIds = new Map<string, string>()
+  const personId = (key: string): string => {
+    const id = personIds.get(key)
+    if (!id) throw new Error(`Unknown person key "${key}" in ${file}.`)
+    return id
+  }
+
+  const { id: buildingId } = await tx.building.create({ data: data.building })
+
+  for (const person of data.people) {
+    if (personIds.has(person.key)) throw new Error(`Duplicate person key "${person.key}".`)
+    const created = await tx.person.create({
+      data: { name: person.name, phone: person.phone, email: person.email?.toLowerCase() },
+    })
+    personIds.set(person.key, created.id)
+  }
+
+  for (const unit of data.units) {
+    const { id: unitId } = await tx.unit.create({
+      data: { buildingId, number: unit.number, floor: unit.floor },
+    })
+    for (const owner of unit.owners) {
+      await tx.unitOwner.create({ data: { unitId, personId: personId(owner) } })
+    }
+    for (const resident of unit.residents) {
+      await tx.unitResident.create({
+        data: { unitId, personId: personId(resident.person), type: resident.type },
+      })
+    }
+  }
+
+  for (const document of data.documents) {
+    let url = document.url
+    if (document.file) {
+      const target = path.join(env.filesDir, document.file.storedAs)
+      await mkdir(path.dirname(target), { recursive: true })
+      await copyFile(document.file.source, target)
+      url = `/files/${document.file.storedAs}`
+    }
+    if (!url) throw new Error(`Document "${document.title}" needs a url or a file.`)
+    await tx.document.create({
+      data: {
+        namespacePrefix: document.namespacePrefix,
+        kind: document.kind,
+        type: document.type,
+        title: document.title,
+        description: document.description,
+        sortOrder: document.sortOrder,
+        url,
+        sections: document.sections && {
+          create: document.sections.map((section, index) => ({
+            ...section,
+            sortOrder: index + 1,
+          })),
+        },
+      },
+    })
+  }
+
+  for (const user of data.users) {
+    await tx.user.create({
+      data: {
+        email: user.email.toLowerCase(),
+        name: user.name,
+        isAdmin: user.isAdmin,
+        personId: user.person ? personId(user.person) : undefined,
+      },
+    })
+  }
+
+  const roleIds = new Map<string, string>()
+  for (const role of data.roles ?? []) {
+    const created = await tx.role.create({ data: role })
+    roleIds.set(role.code, created.id)
+  }
+
+  const committees: { id: string; type: CommitteeType; startDate: string }[] = []
+  for (const committee of data.committees ?? []) {
+    const created = await tx.committee.create({
+      data: {
+        ...committee,
+        buildingId,
+        startDate: new Date(`${committee.startDate}T00:00:00.000Z`),
+        endDate: date(committee.endDate),
+      },
+    })
+    committees.push({ id: created.id, type: committee.type, startDate: committee.startDate })
+  }
+
+  // Seats are checked by the API's rules only when added through it; the seed trusts its file.
+  for (const member of data.committeeMembers ?? []) {
+    const matches = committees.filter(
+      (committee) =>
+        committee.type === member.committee &&
+        (!member.committeeStart || committee.startDate === member.committeeStart),
+    )
+    if (matches.length !== 1) {
+      throw new Error(
+        `Committee member ${member.person}: ${String(matches.length)} ${member.committee} committees match. Give committeeStart.`,
+      )
+    }
+    const roleId = roleIds.get(member.role)
+    if (!roleId) throw new Error(`Unknown role code "${member.role}" in ${file}.`)
+    await tx.committeeMember.create({
+      data: {
+        committeeId: matches[0]?.id ?? '',
+        personId: personId(member.person),
+        roleId,
+        startDate: date(member.startDate),
+        endDate: date(member.endDate),
+      },
+    })
+  }
+  return buildingId
+}
+
+async function onlyBuilding(tx: Prisma.TransactionClient): Promise<string> {
+  const [building, ...others] = await tx.building.findMany({ select: { id: true }, take: 2 })
+  if (!building || others.length > 0) {
+    throw new Error(
+      'Project data needs exactly one building in the database. Seed the base data first.',
+    )
+  }
+  return building.id
+}
+
 try {
-  const counts = {
+  const baseCounts = data.building && {
     units: await prisma.unit.count(),
     people: await prisma.person.count(),
     users: await prisma.user.count(),
@@ -118,6 +256,7 @@ try {
     roles: await prisma.role.count(),
     buildings: await prisma.building.count(),
   }
+  const counts = { ...baseCounts, ...(hasProjectData(data) && (await countProjectData(prisma))) }
   const filled = Object.entries(counts).filter(([, count]) => count > 0)
   if (filled.length > 0) {
     const list = filled.map(([table, count]) => `${table} (${String(count)})`).join(', ')
@@ -128,129 +267,16 @@ try {
 
   await prisma.$transaction(
     async (tx) => {
-      const personIds = new Map<string, string>()
-      const personId = (key: string): string => {
-        const id = personIds.get(key)
-        if (!id) throw new Error(`Unknown person key "${key}" in ${file}.`)
-        return id
-      }
-
-      const { id: buildingId } = await tx.building.create({ data: data.building })
-
-      for (const person of data.people) {
-        if (personIds.has(person.key)) throw new Error(`Duplicate person key "${person.key}".`)
-        const created = await tx.person.create({
-          data: { name: person.name, phone: person.phone, email: person.email?.toLowerCase() },
-        })
-        personIds.set(person.key, created.id)
-      }
-
-      for (const unit of data.units) {
-        const { id: unitId } = await tx.unit.create({
-          data: { buildingId, number: unit.number, floor: unit.floor },
-        })
-        for (const owner of unit.owners) {
-          await tx.unitOwner.create({ data: { unitId, personId: personId(owner) } })
-        }
-        for (const resident of unit.residents) {
-          await tx.unitResident.create({
-            data: { unitId, personId: personId(resident.person), type: resident.type },
-          })
-        }
-      }
-
-      for (const document of data.documents) {
-        let url = document.url
-        if (document.file) {
-          const target = path.join(env.filesDir, document.file.storedAs)
-          await mkdir(path.dirname(target), { recursive: true })
-          await copyFile(document.file.source, target)
-          url = `/files/${document.file.storedAs}`
-        }
-        if (!url) throw new Error(`Document "${document.title}" needs a url or a file.`)
-        await tx.document.create({
-          data: {
-            namespacePrefix: document.namespacePrefix,
-            kind: document.kind,
-            type: document.type,
-            title: document.title,
-            description: document.description,
-            sortOrder: document.sortOrder,
-            url,
-            sections: document.sections && {
-              create: document.sections.map((section, index) => ({
-                ...section,
-                sortOrder: index + 1,
-              })),
-            },
-          },
-        })
-      }
-
-      for (const user of data.users) {
-        await tx.user.create({
-          data: {
-            email: user.email.toLowerCase(),
-            name: user.name,
-            isAdmin: user.isAdmin,
-            personId: user.person ? personId(user.person) : undefined,
-          },
-        })
-      }
-
-      const roleIds = new Map<string, string>()
-      for (const role of data.roles ?? []) {
-        const created = await tx.role.create({ data: role })
-        roleIds.set(role.code, created.id)
-      }
-
-      const committees: { id: string; type: CommitteeType; startDate: string }[] = []
-      for (const committee of data.committees ?? []) {
-        const created = await tx.committee.create({
-          data: {
-            ...committee,
-            buildingId,
-            startDate: new Date(`${committee.startDate}T00:00:00.000Z`),
-            endDate: date(committee.endDate),
-          },
-        })
-        committees.push({ id: created.id, type: committee.type, startDate: committee.startDate })
-      }
-
-      // Seats are checked by the API's rules only when added through it; the seed trusts its file.
-      for (const member of data.committeeMembers ?? []) {
-        const matches = committees.filter(
-          (committee) =>
-            committee.type === member.committee &&
-            (!member.committeeStart || committee.startDate === member.committeeStart),
-        )
-        if (matches.length !== 1) {
-          throw new Error(
-            `Committee member ${member.person}: ${String(matches.length)} ${member.committee} committees match. Give committeeStart.`,
-          )
-        }
-        const roleId = roleIds.get(member.role)
-        if (!roleId) throw new Error(`Unknown role code "${member.role}" in ${file}.`)
-        await tx.committeeMember.create({
-          data: {
-            committeeId: matches[0]?.id ?? '',
-            personId: personId(member.person),
-            roleId,
-            startDate: date(member.startDate),
-            endDate: date(member.endDate),
-          },
-        })
-      }
+      const buildingId = data.building ? await seedBase(tx, data) : await onlyBuilding(tx)
+      await seedProjects(tx, data, buildingId)
     },
     { timeout: 60_000 },
   )
 
-  console.log(
-    `Seeded from ${file}: ${String(data.people.length)} people, ${String(data.units.length)} units, ` +
-      `${String(data.documents.length)} documents, ${String(data.users.length)} users, ` +
-      `${String(data.roles?.length ?? 0)} roles, ${String(data.committees?.length ?? 0)} committees, ` +
-      `${String(data.committeeMembers?.length ?? 0)} committee members.`,
+  const loaded = Object.entries(data).flatMap(([name, list]) =>
+    Array.isArray(list) ? [`${String(list.length)} ${name}`] : [],
   )
+  console.log(`Seeded from ${file}: ${loaded.join(', ')}.`)
 } catch (error) {
   console.error(error instanceof Error ? error.message : error)
   process.exitCode = 1

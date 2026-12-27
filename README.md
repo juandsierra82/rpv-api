@@ -11,7 +11,7 @@ GraphQL API for the Royal Palm Villas Condominiums website ([`rpv-frontend`](../
 | `GET /auth/me` | The current user for the Bearer token sent; 401 without a valid one (see section 9). |
 | `GET /files/...` | Document files (e.g. `/files/bylaws/rpv-rules-and-regulations.pdf`) from `FILES_DIR`; 401 without a valid Bearer token. |
 
-Plans and decisions are in [`intents/`](intents): the first version in [`intents/initial-mvp.md`](intents/initial-mvp.md), the board and roles in [`intents/board-and-roles.md`](intents/board-and-roles.md) (now committees: [`intents/buildings-committees.md`](intents/buildings-committees.md)), authentication in [`intents/authentication.md`](intents/authentication.md). Setting up and managing sign-in (AWS Cognito) by hand: [`AWS-Cognito-Management.md`](AWS-Cognito-Management.md).
+Plans and decisions are in [`intents/`](intents): the first version in [`intents/initial-mvp.md`](intents/initial-mvp.md), the board and roles in [`intents/board-and-roles.md`](intents/board-and-roles.md) (now committees: [`intents/buildings-committees.md`](intents/buildings-committees.md)), projects in [`intents/projects.md`](intents/projects.md), authentication in [`intents/authentication.md`](intents/authentication.md). Setting up and managing sign-in (AWS Cognito) by hand: [`AWS-Cognito-Management.md`](AWS-Cognito-Management.md).
 
 ---
 
@@ -74,13 +74,13 @@ cp .env.example .env  # then edit if your database settings differ
 | `API_URL` | `http://localhost:<PORT>` | This API's public address. Stored files (`/files/...`) are returned as full URLs on it (`Document.url`). Set it in production |
 | `FRONTEND_URL` | `http://localhost:5173` | The website's address; sign-in links open `<FRONTEND_URL>/sign-in-link#token=…` |
 | `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `COGNITO_DOMAIN` | (none) | Cognito settings, required with `AUTH_PROVIDER=cognito`. Not secrets. See [`AWS-Cognito-Management.md`](AWS-Cognito-Management.md) |
-| `AWS_PROFILE`, `AWS_REGION` | (none) | Only for the `aws` CLI. The API itself needs no AWS credentials |
+| `AWS_PROFILE`, `AWS_REGION` | (none) | The AWS sign-in used by the `aws` CLI and, for S3 files and Cognito invites, by the API (section 5, "Signing in to AWS") |
 | `LOG_DB_QUERIES` | `true` | Log every SQL query Prisma runs (see section 5). `false` hides them |
 | `FILES_DIR` | `storage/files` | Folder served at `/files/...` (git-ignored). The seed copies document files here |
 
 ## 4. Create the tables
 
-The tables come from the migrations in `prisma/migrations/` (the first one, `0_init`, is the schema as it was on 2026-12-20):
+The tables come from the migrations in `prisma/migrations/` (the first one, `0_init`, is what production has now; see "Live dates" in [`intents/deployment-plan.md`](intents/deployment-plan.md)):
 
 ```bash
 yarn db:deploy        # applies any migrations the database doesn't have yet (also what production runs)
@@ -97,13 +97,14 @@ The database starts out **empty**. Fill it with a seed file (below), GraphQL mut
 ```bash
 yarn db:seed:local          # the real data: local-seeds/seed.json
 yarn db:seed <file.json>    # any seed file in the same format
+yarn db:seed seeds/sample-projects.json  # fake projects, after the data above
 ```
 
-- **The real data stays out of git:** `data-assets/` (the source files: directory and PDFs), `local-seeds/` (the seed file built from them) and `storage/` (the files the API serves) are all git-ignored. `seeds/` is committed and empty for now, ready for randomized sample data.
-- **Runner:** [`scripts/seed.ts`](scripts/seed.ts) loads one JSON file in a single transaction: `people` (each with a `key`), `units` (owners and residents refer to people by key), `documents` (with a `type`), `users`, `roles` (with a `committeeType`), `committees` and `committeeMembers` (`{ "committee": type, "person": key, "role": code, "startDate"?, "endDate"? }`). A top-level `building` holds every unit and committee.
+- **The real data stays out of git:** `data-assets/` (the source files: directory and PDFs), `local-seeds/` (the seed file built from them) and `storage/` (the files the API serves) are all git-ignored. `seeds/` is committed: `sample-projects.json` has invented projects, workflows, repeats, vendors, funding, tags, notes and project transactions, all named "Sample". It has no unit transactions, so it doesn't touch units' balances. For development only.
+- **Runner:** [`scripts/seed.ts`](scripts/seed.ts) loads one JSON file in a single transaction: `people` (each with a `key`), `units` (owners and residents refer to people by key), `documents` (with a `type`), `users`, `roles` (with a `committeeType`), `committees` and `committeeMembers` (`{ "committee": type, "person": key, "role": code, "startDate"?, "endDate"? }`). A top-level `building` holds every unit and committee. The project part ([`scripts/seedProjects.ts`](scripts/seedProjects.ts): `tags`, `vendors`, `fundingDirectives`, `projects`, `transactionGroups`) can be in the same file or its own; on its own it goes to the building already in the database.
   - Emails are lowercased.
   - For a FILE document, the runner copies `file.source` to `FILES_DIR/file.storedAs`, and its URL becomes `/files/<storedAs>`.
-- **It never overwrites:** it refuses to run while `units`, `people`, `users`, `documents`, `roles` or `buildings` have rows. To re-seed, run `yarn db:reset` first.
+- **It never overwrites:** it refuses to run while `units`, `people`, `users`, `documents`, `roles` or `buildings` have rows, or, for project data, `projects`, `vendors`, `tags`, `funding_directives` or `transaction_groups`. To re-seed, run `yarn db:reset` first.
 
 ## 5. Run the server
 
@@ -124,6 +125,19 @@ Check it:
 curl -s http://localhost:4000/health
 # {"status":"ok","database":"ok"}
 ```
+
+### Signing in to AWS
+
+Stored files (`FILES_STORAGE=s3`), uploads, invites and the `--profile rpv` commands use your AWS sign-in, which expires every few hours. First time on this machine: install the AWS CLI and create the `rpv` profile ([`AWS-Cognito-Management.md`](AWS-Cognito-Management.md), section 1).
+
+```bash
+aws sso login --profile rpv                 # opens the browser: check the code, then Allow
+aws sts get-caller-identity --profile rpv   # shows your account when you're signed in
+```
+
+If no browser opens, use the link the command prints.
+
+**Automatic with `yarn dev`:** with `FILES_STORAGE=s3` or `AUTH_PROVIDER=cognito`, `yarn dev` first checks your AWS session (`AWS_PROFILE`) and, if it has expired, runs `aws sso login`: approve it in the browser and the server starts. If that fails, the server starts anyway, but stored files, uploads and invites won't work. `yarn start` doesn't check.
 
 ### Logs
 
@@ -238,15 +252,15 @@ curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKE
   "variables": { "input": { "unitId": "<unit id>", "personId": "<person id>", "residentSince": "2020-02-01", "type": "OWNER" } }
 }' | jq
 
-# A charge on the unit's ledger, then a payment toward it (amounts are in cents)
+# A charge on a unit's ledger, then a payment toward it (amounts are in cents)
 curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
-  "query": "mutation ($input: CreateUnitTransactionInput!) { createUnitTransaction(input: $input) { id kind amountCents } }",
-  "variables": { "input": { "unitId": "<unit id>", "kind": "CHARGE", "category": "MAINTENANCE", "amountCents": 25000, "date": "2027-01-01", "dueDate": "2027-01-15", "description": "January maintenance" } }
+  "query": "mutation ($input: CreateTransactionGroupInput!) { createTransactionGroup(input: $input) { number transactions { id amountCents } } }",
+  "variables": { "input": { "date": "2027-01-01", "description": "January maintenance", "transactions": [{ "transacteeType": "UNIT", "transacteeId": "<unit id>", "kind": "CHARGE", "category": "MAINTENANCE", "amountCents": 25000, "description": "January maintenance", "dueDate": "2027-01-15" }] } }
 }' | jq
 
 curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" -d '{
-  "query": "mutation ($input: CreateUnitTransactionInput!) { createUnitTransaction(input: $input) { id appliesTo { description } unit { balanceCents } } }",
-  "variables": { "input": { "unitId": "<unit id>", "kind": "PAYMENT", "amountCents": 25000, "date": "2027-01-10", "paidBy": "Jane Doe", "method": "CHECK", "reference": "1001", "appliesToId": "<charge id>" } }
+  "query": "mutation ($input: CreateTransactionGroupInput!) { createTransactionGroup(input: $input) { number transactions { appliesTo { description } unit { balanceCents } } } }",
+  "variables": { "input": { "date": "2027-01-10", "description": "Maintenance payment", "reference": "1001", "transactions": [{ "transacteeType": "UNIT", "transacteeId": "<unit id>", "kind": "PAYMENT", "amountCents": 25000, "paidBy": "Jane Doe", "method": "CHECK", "appliesToId": "<charge id>" }] } }
 }' | jq
 
 # A user account linked to the person
@@ -317,11 +331,19 @@ curl -s $API -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKE
 | Unit | `units(floor)`, `unit(number, buildingId)` | `createUnit`, `updateUnit`, `deleteUnit` |
 | Unit owner | via `Unit.owners` / `Person.ownerships` | `addUnitOwner`, `updateUnitOwner`, `removeUnitOwner` |
 | Unit resident | via `Unit.residents` / `Person.residences` | `addUnitResident`, `updateUnitResident`, `removeUnitResident` |
-| Unit ledger | `Unit.balanceCents`, `Unit.transactions`, `unitTransaction(id)` | `createUnitTransaction`, `updateUnitTransaction`, `deleteUnitTransaction` |
+| Ledger | `transaction(id)`, `transactionGroups(from, to, sent)`, `transactionGroup(id, number)`; `transactions` and `balanceCents` on Unit, Project and Vendor | `createTransactionGroup`, `updateTransactionGroup`, `deleteTransactionGroup`, `markTransactionGroupsSent`, `reverseTransactionGroup` |
+| Funding | `fundingDirectives`, `fundingDirective(id)`, `Project.fundingDirectives` | `createFundingDirective`, `updateFundingDirective`, `deleteFundingDirective`, `setProjectFunding` |
+| Vendor | `vendors(filterByStatus)`, `vendor(id)`, `Vendor.credentials` / `assignments`, `vendorAssignments` on Project, Workflow and WorkflowStep | `createVendor`, `updateVendor`, `archiveVendor`, `unarchiveVendor`, `deleteVendor`, `addVendorCredential`, `updateVendorCredential`, `removeVendorCredential`, `assignVendor`, `updateVendorAssignment`, `removeVendorAssignment` |
+| Tag | `tags(filterByStatus)`; `tags` on Project, Vendor, Document and Transaction; `tagIds` filter on `projects`, `vendors`, `documents` and `transactionGroups` | `createTag`, `updateTag`, `archiveTag`, `unarchiveTag`, `deleteTag`, `setTags` |
+| Note | `Project.notes` | `addNote`, `updateNote`, `deleteNote` |
+| Repeats | `schedule`, `nextDueDate`, `completions` on Project, Workflow and WorkflowStep | `addCompletion`, `removeCompletion` |
 | Role | `roles`, `role(code)`, `Role.holders(current)` | `createRole`, `updateRole`, `deleteRole` |
 | Committee | `committeeById(id)`, `Committee.members(current)` | `createCommittee`, `updateCommittee`, `deleteCommittee` |
 | Committee member | `Committee.members`, `Person.committeeMemberships(current)` | `addCommitteeMember`, `updateCommitteeMember`, `removeCommitteeMember` |
 | Board | `board(asOf)`, `boardMember(id)` | via the BOARD committee's members |
+| Project | `projects(buildingId)`, `project(id, slug)`, `Building.projects` | `createProject`, `updateProject`, `deleteProject` |
+| Workflow | `workflow(id)`, `Project.workflows(filterByStatus)` | `createWorkflow`, `updateWorkflow`, `moveWorkflow`, `archiveWorkflow`, `unarchiveWorkflow`, `deleteWorkflow` |
+| Workflow step | `Workflow.steps` / `currentSteps`, `WorkflowStep.parents` / `children` / `waitingOn` | `createWorkflowStep`, `updateWorkflowStep`, `deleteWorkflowStep`, `setWorkflowStepLinks` |
 | Access (invites) | `Person.access` | `invitePerson`, `resendInvite`, `removeAccess` |
 | Announcement | `announcements`, `announcement(id)` | `createAnnouncement`, `updateAnnouncement`, `deleteAnnouncement` |
 | Document | `documents(namespacePrefix)`, `document(id)`, `documentFolders(namespacePrefix)`, `resourceDocuments(resourceType, resourceId, type)`, `Unit.documents`, `Person.documents` | `createDocumentUpload`, `createDocument`, `updateDocument`, `archiveDocument`, `unarchiveDocument`, `deleteDocument`, `addDocumentSection`, `updateDocumentSection`, `removeDocumentSection` |
@@ -333,11 +355,11 @@ Errors come back in `errors[].extensions.code`:
 | Code | When |
 |---|---|
 | `UNAUTHENTICATED` (HTTP 401) | No token, an invalid token, or an expired one; logging in with an email that has no account; a Cognito sign-in whose email isn't in `users`; a sign-in link that's wrong, used, revoked or expired. The whole request is rejected |
-| `FORBIDDEN` (HTTP 403) | A mutation by anyone but an admin account; `users` / `user` for anyone who can't see everything; `signInLinks` for non-admins; `login` with `AUTH_PROVIDER=cognito`; `unitTransaction(id)` or a unit's or person's `document(id)` that isn't yours (section 9) |
-| `BAD_USER_INPUT` | An invalid value passed in `variables` (e.g. date `2027-02-30`), an id that isn't a UUID, a referenced unit or person that doesn't exist, `null` for a required field, an amount of 0 or less, a ledger entry that applies to itself or to another unit's entry, an unknown role code, a board role for someone who owns no unit, or `serviceEnd` before `serviceStart` |
+| `FORBIDDEN` (HTTP 403) | A mutation by anyone but an admin account; `users` / `user` for anyone who can't see everything; `signInLinks` for non-admins; `login` with `AUTH_PROVIDER=cognito`; `transactionGroups` / `transactionGroup` for anyone who can't see everything; a unit's `transaction(id)` or a unit's or person's `document(id)` that isn't yours (section 9) |
+| `BAD_USER_INPUT` | An invalid value passed in `variables` (e.g. date `2027-02-30`), an id that isn't a UUID, a referenced unit or person that doesn't exist, `null` for a required field, an amount of 0 or less, a payment for a charge of another unit or project, an unknown role code, a board role for someone who owns no unit, or `serviceEnd` before `serviceStart` |
 | `GRAPHQL_VALIDATION_FAILED` | The same kind of invalid value written straight into the query text instead of passed as a variable |
 | `NOT_FOUND` | Update or delete of a record that doesn't exist |
-| `CONFLICT` | Duplicate unit number, user email, or owner/resident link; deleting a unit that still has ledger entries or documents, or a person that still has documents; deleting a role that is assigned; a role already full (`maxHolders`) or held by the same person for an overlapping period |
+| `CONFLICT` | Duplicate unit number, user email, or owner/resident link; a tag name already taken (ignoring case), or deleting a tag in use; changing a transaction group already sent to the accountant; deleting a unit, project, vendor or funding directive that still has transactions, or a unit that still has documents, or a person that still has documents; deleting a role that is assigned; a role already full (`maxHolders`) or held by the same person for an overlapping period |
 
 Outside production, errors also include a `stacktrace` for debugging.
 
@@ -386,11 +408,16 @@ The full reference (every model, field, rule and enum) is in [`DATA_MODEL.md`](D
 ```
 users ──(0..1)── people ──< unit_owners    >── units
                    │    └─< unit_residents >──┘   │
-                   └─(person)──< unit_transactions >┘
-                   │              └─ applies_to → another unit_transactions row
                    └──< committee_members >── roles
 buildings ──< units           │
-          └──< committees ──<─┘
+          ├──< committees ──<─┘
+          └──< projects ──< workflows ──< workflow_steps ──< step_parents
+transaction_groups ──< transactions ── a unit or a project; optional vendor, funding directive, person
+funding_directives ──< project_funding >── projects
+vendors ──< vendor_assignments >── projects, workflows, steps
+        └─< vendor_credentials
+tags ──< taggings >── a project, vendor, document or transaction
+notes ── a project; written by a user
 announcements            documents ──< document_sections
 ```
 
@@ -402,21 +429,48 @@ announcements            documents ──< document_sections
 | `units` | `building_id`, `number` (unique per building, e.g. "101"), `floor` |
 | `unit_owners` | `unit_id`, `person_id`, `owner_since`; one row per (unit, person) |
 | `unit_residents` | `unit_id`, `person_id`, `resident_since`, `type` (`OWNER` / `TENANT` / `OTHER`); one row per (unit, person) |
-| `unit_transactions` | `unit_id`, `kind` (`CHARGE` / `PAYMENT`), `category`, `amount_cents`, `date`, `year` (generated), `due_date`, `description`, `notes`, `person_id`, `paid_by`, `method`, `reference`, `applies_to_id` (another entry of the same unit) |
+| `transaction_groups` | `number` (assigned), `date`, `year` (generated), `description`, `reference`, `created_by_id`, `sent_to_accountant_at`, `reverses_group_id` |
+| `transactions` | `group_id`, `transactee_type` (`UNIT` / `PROJECT`), `transactee_id`, `kind` (`CHARGE` / `PAYMENT`), `category`, `amount_cents`, `vendor_id`, `funding_directive_id`, `due_date`, `description`, `notes`, `person_id`, `paid_by`, `method`, `applies_to_id` (the charge a payment pays) |
+| `funding_directives` | `name`, `amount_cents`, `description`, stored totals |
+| `project_funding` | `project_id`, `funding_directive_id`; one row per pair |
+| `vendors` | `name`, contact and address fields, `notes`, `archived_at`, stored totals |
+| `vendor_credentials` | `vendor_id`, `type`, `name`, `issuer`, `number`, `issued_date`, `expires_date`, `coverage_cents`, `notes` |
+| `vendor_assignments` | `vendor_id`, `project_id`, `workflow_id`, `step_id`, `role`, `start_date`, `end_date` |
+| `tags` | `name` (unique, ignoring case), `description`, `archived_at` |
+| `taggings` | `tag_id` and exactly one of `project_id`, `vendor_id`, `document_id`, `transaction_id` |
+| `notes` | `notable_type` (`PROJECT`), `notable_id`, `user_id` (who wrote it), `body` |
+| `completions` | exactly one of `project_id`, `workflow_id`, `step_id`; `due_date`, `completed_date`, `marked_by_id` |
 | `announcements` | `date`, `title`, `body` |
-| `documents` | `namespace_prefix` (indexed slug path), `kind` (`FILE` / `LINK`), `title`, `description`, `url`, `sort_order`, `archived_at`, `deleted_at`, `type` (`GENERAL` / `MINUTE` / `FINANCIAL` / `LEGAL` / `NOTICE` / `OFFICIAL`), `resource_type` (`UNIT` / `PERSON` / `BUILDING` / `COMMITTEE`), `resource_id` |
+| `documents` | `namespace_prefix` (indexed slug path), `kind` (`FILE` / `LINK`), `title`, `description`, `url`, `sort_order`, `archived_at`, `deleted_at`, `type` (`GENERAL` / `MINUTE` / `FINANCIAL` / `LEGAL` / `NOTICE` / `OFFICIAL`), `resource_type` (`UNIT` / `PERSON` / `BUILDING` / `COMMITTEE` / `PROJECT` / `VENDOR` / `TRANSACTION_GROUP` / `TRANSACTION`), `resource_id` |
 | `document_sections` | `document_id`, `label` (e.g. "§ 718.111"), `title`, `url`, `sort_order`; deleted with their document |
 | `committees` | `building_id`, `type` (`BOARD` / `DISCIPLINARY` / `BUILDING_MANAGEMENT`), `name`, `description`, `start_date`, `end_date`, `max_members`; unique (building, type, start date) |
 | `roles` | `code` (unique, e.g. `BOARD_PRESIDENT`), `name` (the title), `description`, `committee_type`, `max_holders` (null = no limit), `sort_order` |
 | `committee_members` | `committee_id`, `person_id`, `role_id`, `start_date`, `end_date` (dates, optional); deleted with their committee or person |
+| `projects` | `building_id`, `slug` (unique), `name`, `summary`, `status`, `projected_start_date`, `projected_end_date`, `actual_start_date`, `actual_end_date`, `repeat_start_date`, `repeat_every`, `repeat_unit`, `repeat_week`, stored totals |
+| `workflows` | `project_id`, `parent_id` (the one before it), `parent_required`, `name` (unique per project), `description`, `projected_start_date`, `projected_end_date`, `actual_start_date`, `actual_end_date`, `repeat_start_date`, `repeat_every`, `repeat_unit`, `repeat_week`, `archived_at` |
+| `workflow_steps` | `workflow_id`, `name` (unique per workflow), `description`, `projected_start_date`, `projected_end_date`, `actual_start_date`, `actual_end_date`, `repeat_start_date`, `repeat_every`, `repeat_unit`, `repeat_week`, `sort_order` |
+| `step_parents` | `workflow_id`, `step_id`, `parent_id`, `is_required`; one row per (step, parent) |
 
 Every table has a UUID `id`, `created_at` and `updated_at`. A resident's `isOwner` field in GraphQL is worked out from `unit_owners`; it isn't stored.
 
-**Ledger:** each unit has a ledger of charges and payments. Amounts are positive whole cents, and `kind` says which way they count. `Unit.balanceCents` is charges minus payments, worked out each time and never stored (positive means the unit owes money). An entry can point to the entry it applies to (`appliesToId`, e.g. a payment toward a specific charge). Deleting that entry clears the pointer but keeps the payment. A unit with ledger entries can't be deleted. A charge always belongs to the unit, but can also be tied to a person (`personId`), e.g. the resident who owes a violation fine. `Unit.transactions(personId: ...)` lists one person's entries, e.g. for one co-owner. Deleting the person keeps the entries, with `person` cleared. `paidBy` is plain text, because the payer may not be in the system. `year` is computed by the database from `date` and indexed: `Unit.transactions(year: 2027)`.
+**Ledger** (plan: [`intents/projects.md`](intents/projects.md)): one ledger of charges and payments for units and projects.
+- **Whose:** `transacteeType` + `transacteeId`. A project's line items are its charges.
+- **Amounts** are positive whole cents, and `kind` says which way they count. `balanceCents` is charges minus payments: what a unit owes, or what is still owed on a project or to a vendor. Triggers keep the totals on units, projects, vendors and funding directives.
+- **Groups:** transactions that happened together (one check, one bill) share a `TransactionGroup` with a number, date and reference. They're saved together or not at all.
+- **The accountant:** `transactionGroups(sent: false)` lists what they don't have yet. `markTransactionGroupsSent` locks groups for good; after that, `reverseTransactionGroup` corrects them with the same amounts negated.
+- **Payments** can point to the charge they pay (`appliesToId`), and take its vendor and funding directive unless given. A charge with payments can't be deleted, nor a unit or project with transactions.
+- **Description:** required on a charge (what it's for), optional on a payment.
+- **People:** a unit's charge can also be tied to a person (`personId`), e.g. the resident who owes a fine: `Unit.transactions(personId: ...)`. Deleting the person keeps the transaction. `paidBy` is plain text, because the payer may not be in the system.
+
+**Tags** (plan: [`intents/tags.md`](intents/tags.md)): admins keep one shared list of tags. `setTags(type, id, tagIds)` replaces all the tags of a project, vendor, document or transaction. `tagIds` on a list keeps the records that have all of those tags.
+
+**Repeats:** a project, workflow or step can repeat: send `schedule: { startDate, frequency, on }`, e.g. `MONTHLY` on `SAME_WEEKDAY` from 2027-01-07 is the first Thursday of every month; `null` stops it. It comes back with a `label` ready to show. The API turns it into the `repeat_*` columns ([`src/projects/schedule.ts`](src/projects/schedule.ts)). `nextDueDate` is the oldest due date not done yet, so a date in the past is late. `addCompletion` marks a due date done and moves nothing else. A repeating step stays pending, and keeps its workflow open, until it gets an `actualEndDate`.
+
+**Notes:** admins write any number of notes on a project (`addNote`); the caller becomes the author. Everyone signed in sees them. An account that wrote notes can't be deleted (`CONFLICT`).
 
 **Documents:**
 - **Path:** each document has one path, `namespacePrefix`: lowercase slugs joined by `/`, e.g. `bylaws` or `bylaws/amendments`. Many documents can share a path. Folder names come from the last segment (`sublease-templates` → "Sublease Templates"). Asking for `bylaws` also returns `bylaws/amendments`, but not `bylaws-old`.
-- **Owner:** a document is generic (no resource), or belongs to one unit, person, building or committee (`resourceType` + `resourceId`). `resourceDocuments(resourceType, resourceId, type?)` lists them; `type` (default `GENERAL`) says what kind of document it is, e.g. `MINUTE`. Only generic documents appear in `documents` and `documentFolders`. A unit's or person's documents appear under `Unit.documents` / `Person.documents`.
+- **Owner:** a document is generic (no resource), or belongs to one unit, person, building, committee, project, vendor, transaction or transaction group (`resourceType` + `resourceId`). `resourceDocuments(resourceType, resourceId, type?)` lists them; `type` (default `GENERAL`) says what kind of document it is, e.g. `MINUTE`. Only generic documents appear in `documents` and `documentFolders`. A unit's or person's documents appear under `Unit.documents` / `Person.documents`.
 - **No foreign key:** `resourceId` points to a unit or a person depending on `resourceType`, so the database can't check it. The API checks the record exists, and refuses to delete a unit or person that still has documents (`CONFLICT`).
 - **Uploads, archive, delete** (plan: [`intents/document-uploads.md`](intents/document-uploads.md)): admins upload any file type up to 25 MB straight to S3 with `createDocumentUpload`, then save the `filePath` as the document's url. `archiveDocument` hides a document from lists (`filterByStatus: ARCHIVED | ALL` shows it). `deleteDocument` only sets `deleted_at`: the API then hides the document everywhere, and its file stays in S3. Files that could run code in a browser (HTML, SVG, scripts) are served as downloads.
 - **Sections:** a document can list links to its parts, e.g. the sections of a statute (`label` "§ 718.111", `title` "The association"). Read them with `Document.sections`, in `sortOrder`. Create them with the document (`sections` in `createDocument`) or one at a time (`addDocumentSection`).
@@ -460,16 +514,18 @@ The script prints a link. Sign in in the browser, and the token is printed to th
 |---|---|---|---|---|
 | `announcements`, `announcement` | yes | yes | yes | yes |
 | Shared data: units, owners, residents, people (name, email, phone), board, roles, generic documents | no | yes | yes | yes |
-| A unit's `balanceCents`, `transactions`, `documents`; `unitTransaction(id)` | no | only units they own or live in | yes | yes |
+| A unit's `balanceCents`, `transactions`, `documents` | no | only units they own or live in | yes | yes |
+| Projects and their notes, vendors, funding directives, projects' transactions, and the list of tags | no | yes | yes | yes |
+| `transactionGroups`, `transactionGroup`, and their documents | no | no | yes | yes |
 | A person's `documents` and `user` account | no | only their own | yes | yes |
 | `users`, `user(id)` | no | no | yes | yes |
 | Any mutation (creating, changing, deleting) | no | no | yes | no |
 | `signInLinks`, `createSignInLink`, `revokeSignInLink` | no | no | yes | no |
 
 - **Writes:** one check in [`src/graphql/authPlugin.ts`](src/graphql/authPlugin.ts) rejects every mutation from anyone but an admin (`FORBIDDEN`) before any resolver runs. Only `login` and `redeemSignInLink` are open, and new mutations are covered automatically.
-- **Reads:** [`src/graphql/access.ts`](src/graphql/access.ts) decides per request. Lists don't fail on private fields: someone else's unit shows `balanceCents: null` and empty `transactions` / `documents`. Fetching one private record directly (`unitTransaction(id)`, `document(id)`) is `FORBIDDEN`.
+- **Reads:** [`src/graphql/access.ts`](src/graphql/access.ts) decides per request. Lists don't fail on private fields: someone else's unit shows `balanceCents: null` and empty `transactions` / `documents`. Fetching one private record directly (`transaction(id)`, `document(id)`) is `FORBIDDEN`.
 - **"Own units"** are the units the user's person owns (`unit_owners`) or lives in (`unit_residents`). A user without a person sees shared data only.
-- **Files:** `/files/...` needs a token. A unit's or person's file follows the same rule (403 otherwise), see [`src/fileAccess.ts`](src/fileAccess.ts).
+- **Files:** `/files/...` needs a token. A file follows the rule of the document it belongs to (403 otherwise), see [`src/fileAccess.ts`](src/fileAccess.ts).
 - **Role-based permissions** (e.g. the treasurer editing the ledger) come later.
 
 **Sign-in links:** sign someone in for 30 minutes as a **guest**: not an admin, sees the whole site and its files, can't change anything. Works with either provider.
@@ -497,7 +553,10 @@ The script prints a link. Sign in in the browser, and the token is printed to th
 - **No database knowledge needed:** display pages use only fields without an "Admin/editing field" note in the schema. Lists come sorted. Examples:
   - `Unit.ownerCount` / `residentCount` / `tenantCount`
   - `Unit.balanceStatus` (`OWES` / `CREDIT` / `PAID_UP`)
-  - `UnitTransaction.signedAmountCents` (charges +, payments −)
+  - `Transaction.signedAmountCents` (charges +, payments −)
+  - `Project.isOngoing` (no projected end date)
+  - `Transaction.paidCents` and `balanceCents`: how much of a bill is paid and still owed. Null on payments. A payment counts on a bill only when it has that bill as `appliesToId`.
+  - A project's bills: `project { chargedCents paidCents balanceCents transactions(kind: CHARGE) { description vendor { name } dueDate amountCents paidCents balanceCents } }`. `kind: PAYMENT` lists the payments; leave it out for both.
   - `Person.ownedUnitNumbers` / `residenceUnitNumbers` / `isOwner` / `isTenant`
   - `Document.url` is always a full URL, and `requiresSignIn` says when it needs the token.
 - **Restricted data:** `Unit.balanceCents` can be `null`, and some lists can be empty. Mutations by non-admins get `FORBIDDEN` (HTTP 403), and `/files/...` can answer 403.
@@ -517,10 +576,15 @@ The script prints a link. Sign in in the browser, and the token is printed to th
 | `prisma/schema.prisma` (database) | `yarn db:migrate`: asks for a name, writes a migration in `prisma/migrations/`, applies it and regenerates the Prisma client. Commit the migration with the schema change. |
 | `src/graphql/schema.graphql` (API) | `yarn codegen`: regenerates the resolver types in `src/graphql/generated/` |
 
-`yarn db:migrate` needs the `rpv_shadow` scratch database (section 2) and `SHADOW_DATABASE_URL`. Never edit a migration that production already has; add a new one.
+`yarn db:migrate` needs the `rpv_shadow` scratch database (section 2) and `SHADOW_DATABASE_URL`.
 
-Some things Prisma can't define are plain SQL at the end of `prisma/migrations/0_init/migration.sql`:
-- **Generated columns,** like `unit_transactions.year`. The Prisma schema declares them with `@default(dbgenerated())`, and the SQL turns them into real generated columns.
+**One migration per deploy:** everything that changed since the last API deploy goes into a single migration.
+- **None pending:** `yarn db:migrate` creates it.
+- **One pending, and the schema changes again:** roll it back on your local database, delete its folder and create it again. `yarn db:reset` does the rollback too, but erases all local data.
+- **Already in production:** never edit it. "Live dates" in [`intents/deployment-plan.md`](intents/deployment-plan.md) lists what's live.
+
+Some things Prisma can't define are plain SQL at the end of `prisma/migrations/0_init/migration.sql` (and at the end of later migrations):
+- **Generated columns,** like `transaction_groups.year`. The Prisma schema declares them with `@default(dbgenerated())`, and the SQL turns them into real generated columns.
 - **Check constraints:** `documents` needs `resource_type` and `resource_id` both set or both empty, and its path must be in slug format.
 
 To add new ones, run `npx prisma migrate dev --create-only`, add the SQL to the new migration, then `yarn db:migrate`.
@@ -545,6 +609,7 @@ yarn test:watch   # re-run on file changes
 | Script | What it does |
 |---|---|
 | `yarn dev` / `yarn start` | Run the server, with or without file watching |
+| `yarn aws:login` | Sign in to AWS if the session has expired (`yarn dev` runs it first) |
 | `yarn db:migrate` | Create and apply a migration after changing `prisma/schema.prisma` (section 10) |
 | `yarn db:deploy` | Apply migrations the database doesn't have yet (production runs this on every deploy) |
 | `yarn db:reset` | Drop all tables and data, then re-apply every migration |
@@ -571,9 +636,11 @@ prisma7.config.ts        Prisma CLI config (loads .env)
 codegen.ts               GraphQL Code Generator config
 vitest.config.ts         test runner config
 scripts/psql.ts          `yarn db:psql`
+scripts/aws-login.ts     `yarn aws:login`: AWS sign-in before `yarn dev` (section 5)
 scripts/seed.ts          `yarn db:seed` (section 4)
+scripts/seedProjects.ts  its project part: vendors, funding, projects, transactions
 scripts/cognito-token.ts `yarn auth:token`: a Cognito access token for curl (section 9)
-seeds/                   committed sample seed data (empty for now)
+seeds/                   committed fake seed data (section 4)
 local-seeds/             real seed data (git-ignored)
 data-assets/             real source files: directory, PDFs (git-ignored)
 storage/files/           files served at /files with FILES_STORAGE=local (git-ignored)
@@ -588,7 +655,10 @@ src/
   fileAccess.ts          read rules for /files
   fileStore.ts           serves /files from a local folder or the S3 bucket
   logging/requestLogger.ts  request log lines and request ids (see section 5)
-  ledger/balance.ts      unit balance calculation
+  ledger/balance.ts      balance and signed amounts
+  ledger/ledgerRules.ts  checks on a group's transactions before saving
+  projects/workflowGraph.ts  order, links and completion rules of workflows and steps
+  projects/schedule.ts   due dates of things that repeat
   test/helpers.ts        test helpers: mock Prisma client, context, run()
   **/*.test.ts           unit tests next to the code they test (section 11)
   types/express.d.ts     type of res.locals (currentUser, requestLog)
@@ -600,7 +670,9 @@ src/
     authPlugin.ts        rejects operations that need a token, and mutations by non-admins
     access.ts            read rules: who can see which unit's or person's private data
     loggingPlugin.ts     adds the operation and its result to the request log
-    documentsByResource.ts  batches Unit.documents / Person.documents lookups
+    batchLoader.ts       collects one tick's ids into a single query (avoids N+1)
+    documentsByResource.ts, assignmentsByProject.ts, transactionsByTransactee.ts  per-request batched lookups
+    inputChecks.ts       shared name and date checks
     resolvers/           one file per area + custom Date/DateTime scalars
     generated/           resolver types (generated, git-ignored)
   generated/prisma/      Prisma client (generated, git-ignored)

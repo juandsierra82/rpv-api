@@ -1,8 +1,8 @@
 # Data model
 
-The database behind the Royal Palm Villas API: 15 models in PostgreSQL 16, defined in [`prisma/schema.prisma`](prisma/schema.prisma) and created by the migration [`prisma/migrations/0_init/migration.sql`](prisma/migrations/0_init/migration.sql).
+The database behind the Royal Palm Villas API: 29 models in PostgreSQL 16, defined in [`prisma/schema.prisma`](prisma/schema.prisma) and created by the migrations in [`prisma/migrations/`](prisma/migrations): `0_init` (live), then `projects_vendors_ledger` (local, for the next deploy).
 
-- **Status:** current as of 2026-12-21, after buildings, committees, invites and document uploads were added.
+- **Status (2026-12-26):** describes the local database. Production still has only `0_init`: no projects, vendors, funding or shared ledger yet (its ledger is the older `unit_transactions`).
 - **GraphQL:** the API's GraphQL types follow these models, plus computed fields (see "Not stored"). The full GraphQL schema is [`src/graphql/schema.graphql`](src/graphql/schema.graphql).
 - **Plans and decisions:** [`intents/`](intents), mainly [`buildings-committees.md`](intents/buildings-committees.md), [`people-management.md`](intents/people-management.md) and [`invites.md`](intents/invites.md).
 
@@ -12,13 +12,41 @@ The database behind the Royal Palm Villas API: 15 models in PostgreSQL 16, defin
 erDiagram
   Building ||--o{ Unit : has
   Building ||--o{ Committee : has
+  Building ||--o{ Project : has
+  Project ||--o{ Workflow : has
+  Workflow |o--o| Workflow : "follows"
+  Workflow ||--o{ WorkflowStep : has
+  WorkflowStep ||--o{ StepParent : "comes after"
+  WorkflowStep ||--o{ StepParent : "comes before"
   Unit ||--o{ UnitOwner : "owned by"
   Unit ||--o{ UnitResident : "lived in by"
-  Unit ||--o{ UnitTransaction : ledger
+  TransactionGroup ||--|{ Transaction : contains
+  TransactionGroup |o--o| TransactionGroup : reverses
+  User |o--o{ TransactionGroup : entered
+  Transaction |o--o{ Transaction : "applies to"
+  Vendor |o--o{ Transaction : "billed or paid"
+  FundingDirective |o--o{ Transaction : "belongs to"
+  FundingDirective ||--o{ ProjectFunding : funds
+  Project ||--o{ ProjectFunding : "funded by"
+  Vendor ||--o{ VendorCredential : has
+  Project ||--o{ Note : has
+  Project |o--o{ Completion : "done dates"
+  Workflow |o--o{ Completion : "done dates"
+  WorkflowStep |o--o{ Completion : "done dates"
+  User |o--o{ Completion : marked
+  User ||--o{ Note : wrote
+  Tag ||--o{ Tagging : "used in"
+  Project |o--o{ Tagging : tags
+  Vendor |o--o{ Tagging : tags
+  Document |o--o{ Tagging : tags
+  Transaction |o--o{ Tagging : tags
+  Vendor ||--o{ VendorAssignment : "works on"
+  Project ||--o{ VendorAssignment : has
+  Workflow |o--o{ VendorAssignment : "at this level"
+  WorkflowStep |o--o{ VendorAssignment : "at this level"
   Person ||--o{ UnitOwner : owns
   Person ||--o{ UnitResident : "lives in"
-  Person |o--o{ UnitTransaction : "tied to"
-  UnitTransaction |o--o{ UnitTransaction : "applies to"
+  Person |o--o{ Transaction : "tied to"
   Committee ||--o{ CommitteeMember : seats
   Person ||--o{ CommitteeMember : "sits on"
   Role ||--o{ CommitteeMember : "held as"
@@ -28,15 +56,19 @@ erDiagram
   Document ||--o{ DocumentSection : sections
 ```
 
-- **Not in the diagram:** `Announcement` stands alone. `Document` points to its owner by type and id instead of a foreign key (see "Documents").
+- **Not in the diagram:** `Announcement` stands alone. `Document`, `Transaction` and `Note` point to their owner by type and id instead of a foreign key (see each model).
 - **The models by area:**
 
   | Area | Models |
   |---|---|
   | Property | Building, Unit |
   | People | Person, UnitOwner, UnitResident |
-  | Money | UnitTransaction |
+  | Money | TransactionGroup, Transaction, FundingDirective, ProjectFunding |
   | Governance | Committee, Role, CommitteeMember |
+  | Projects | Project, Workflow, WorkflowStep, StepParent, Completion |
+  | Vendors | Vendor, VendorCredential, VendorAssignment |
+  | Tags | Tag, Tagging |
+  | Notes | Note |
   | Sign-in | User, UserIdentity, SignInLink |
   | Content | Announcement, Document, DocumentSection |
 
@@ -56,7 +88,7 @@ A condominium building. There is one: Royal Palm Villas, 1821 Jefferson Avenue, 
 | `street`, `city`, `state`, `zip` | text | required; GraphQL `address` joins them |
 | `phone` | text? | |
 
-Has units and committees. It can't be deleted while it has any (`Restrict`), nor while documents belong to it (checked by the API).
+Has units, committees and projects. It can't be deleted while it has any (`Restrict`), nor while documents belong to it (checked by the API).
 
 ### Unit (`units`)
 | Field | Type | Notes |
@@ -64,9 +96,10 @@ Has units and committees. It can't be deleted while it has any (`Restrict`), nor
 | `building_id` | uuid | required; `Restrict` |
 | `number` | text | e.g. "101"; **unique per building** (`building_id, number`) |
 | `floor` | int | indexed |
+| `charged_cents`, `paid_cents` | int | stored totals of its transactions, updated by triggers |
 
 - Deleting a unit deletes its owner and resident rows.
-- A unit with ledger entries can't be deleted (`Restrict` from `unit_transactions`).
+- A unit with transactions can't be deleted (trigger).
 
 ### Person (`people`)
 Anyone the association keeps a record of: owners, tenants, family, committee members.
@@ -79,7 +112,7 @@ Anyone the association keeps a record of: owners, tenants, family, committee mem
 | `archived_at` | timestamp? | indexed; set when the person left (see "Archiving") |
 
 **Delete vs archive:**
-- **Delete is for mistakes.** It removes their ownerships, residences and committee seats (cascade) and unlinks their user account (`SetNull`). Ledger entries stay, with the person cleared.
+- **Delete is for mistakes.** It removes their ownerships, residences and committee seats (cascade) and unlinks their user account (`SetNull`). Transactions stay, with the person cleared.
 - **Archive is for people who left:** nothing is deleted.
 
 ### UnitOwner (`unit_owners`)
@@ -96,23 +129,51 @@ A person lives in a unit.
 - One row per unit and person.
 - An owner who lives there has both a UnitOwner row and a UnitResident row of type `OWNER`.
 
-### UnitTransaction (`unit_transactions`)
-A unit's ledger: charges and payments.
+### TransactionGroup (`transaction_groups`)
+Transactions that happened together, e.g. one check or one bill. Every transaction is in one.
 
 | Field | Type | Notes |
 |---|---|---|
-| `unit_id` | uuid | `Restrict` |
+| `number` | int | unique, assigned by the database; gaps are possible |
+| `date` | date | when the charges were posted or the payment was made |
+| `year` | int | **generated** by the database from `date`; indexed |
+| `description` | text | required |
+| `reference` | text? | e.g. a check number |
+| `created_by_id` | uuid? | the admin who entered it; `SetNull` |
+| `sent_to_accountant_at` | timestamp? | set = locked for good |
+| `reverses_group_id` | uuid? | unique; the group this one cancels |
+
+### Transaction (`transactions`)
+One charge or payment of a unit or a project: a single ledger for both. A project's line items are its charges.
+
+| Field | Type | Notes |
+|---|---|---|
+| `group_id` | uuid | deleted with the group |
+| `sort_order` | int | position in the group |
+| `transactee_type`, `transactee_id` | `UNIT` / `PROJECT`, uuid | whose balance it changes; no foreign key, so triggers check it |
 | `kind` | `CHARGE` / `PAYMENT` | |
 | `category` | `MAINTENANCE` / `SPECIAL_ASSESSMENT` / `LATE_FEE` / `OTHER`? | |
-| `amount_cents` | int | always positive; `kind` gives the direction |
-| `date`, `due_date` | date, date? | |
-| `year` | int | **generated** by the database from `date`; indexed |
-| `description`, `notes` | text? | |
+| `amount_cents` | int | positive; negative only in a reversing group |
+| `vendor_id` | uuid? | projects only: who billed or was paid; `Restrict` |
+| `funding_directive_id` | uuid? | what the money belongs to; `Restrict` |
+| `due_date` | date? | |
+| `description` | text? | what it's for; required on a charge |
+| `notes` | text? | |
 | `person_id` | uuid? | e.g. the resident a fine is for; `SetNull` |
 | `paid_by` | text? | free text, since the payer may not be in the system |
 | `method` | `CHECK` / `ACH` / `CARD` / `OTHER`? | |
-| `reference` | text? | e.g. a check number |
-| `applies_to_id` | uuid? | another entry of the same unit (a payment toward a charge); `SetNull` |
+| `applies_to_id` | uuid? | the charge a payment pays, of the same unit or project |
+
+**Stored totals:** triggers add every transaction to its unit or project, its vendor and its directive. The transactions are the truth and the totals a copy.
+
+### FundingDirective (`funding_directives`)
+Where money comes from: a special assessment, a budget, reserves.
+
+- Fields: `name`, `amount_cents` (above 0), `description?`.
+- Stored totals: `unit_charged_cents` and `unit_paid_cents` (charged to and collected from units), `project_charged_cents` and `project_paid_cents` (billed to and spent on projects).
+
+### ProjectFunding (`project_funding`)
+Links a directive to a project it pays for: `project_id`, `funding_directive_id`. One row per pair; deleted with either.
 
 ### Committee (`committees`)
 One period of a committee type. Each new board is a new row, so history is kept.
@@ -182,6 +243,88 @@ A seat: a person in a role on one committee.
 
 To end a term and keep the history, set `end_date`. Deleting a seat removes the record.
 
+### Project (`projects`)
+A building project, e.g. a roof replacement. Plan and API: [`intents/projects.md`](intents/projects.md).
+
+- Fields: `building_id` (`Restrict`), `slug` (unique, used in the URL), `name`, `summary`, `projected_start_date?`, `projected_end_date?`, `actual_start_date?`, `actual_end_date?`.
+- `status`: `PENDING`, `ACTIVE` (default), `COMPLETED`, `CLOSED` or `CANCELLED`. People set it; nothing changes it automatically.
+- `charged_cents`, `paid_cents`: stored totals of its transactions.
+- **Ongoing** (janitor, landscaping) = no projected end date.
+- Deleting a project deletes its workflows, steps and vendor assignments. It can't be deleted while it has transactions.
+
+### Workflow (`workflows`)
+A part of a project. A project's workflows form **one line**: each follows at most one other.
+
+| Field | Type | Notes |
+|---|---|---|
+| `project_id` | uuid | deleted with the project |
+| `parent_id` | uuid? | the workflow before it, in the same project; null = first |
+| `parent_required` | boolean | default true: can't be completed before its parent |
+| `name` | text | **unique per project** |
+| `description` | text? | |
+| `projected_start_date`, `projected_end_date` | date? | |
+| `actual_start_date`, `actual_end_date` | date? | `actual_end_date` set = completed |
+| `archived_at` | timestamp? | hidden from lists by default; keeps its place, but no longer holds back the next workflow |
+
+### WorkflowStep (`workflow_steps`)
+- Fields: `workflow_id` (deleted with the workflow), `name` (**unique per workflow**), `description?`, `projected_start_date?`, `projected_end_date?`, `actual_start_date?`, `actual_end_date?` (set = done), `sort_order` (among steps side by side).
+- Exactly one step per workflow has no parents: the starting step.
+
+### StepParent (`step_parents`)
+A link: a step comes after a parent step. A step can have several parents and several children, so branches can split and merge.
+
+- Fields: `workflow_id`, `step_id`, `parent_id`, `is_required` (default true: the step can't be done before this parent).
+- One row per step and parent; deleted with either step.
+- `workflow_id` is repeated so the foreign keys keep both steps in the same workflow.
+
+### Vendor (`vendors`)
+A company or person the building works with. Plan: [`intents/vendors.md`](intents/vendors.md).
+
+- Fields: `name`, `contact_name?`, `email?`, `phone?`, `website?`, `street?`, `city?`, `state?`, `zip?`, `notes?`.
+- `archived_at?`: hidden from lists by default and can't get new assignments.
+- `charged_cents`, `paid_cents`: what they billed and were paid, stored totals.
+- Can't be deleted while it has assignments or transactions; archive it instead.
+
+### VendorCredential (`vendor_credentials`)
+A license, certification or insurance policy; deleted with the vendor.
+
+- Fields: `type` (`LICENSE`, `CERTIFICATION`, `INSURANCE`, `OTHER`), `name`, `issuer?`, `number?`, `issued_date?`, `expires_date?`, `coverage_cents?` (bigint), `notes?`.
+
+### VendorAssignment (`vendor_assignments`)
+A vendor working on a project, one of its workflows, or one step.
+
+- Fields: `vendor_id` (`Restrict`), `project_id`, `workflow_id?`, `step_id?`, `role`, `start_date?`, `end_date?`.
+- Deleted with the project, workflow or step. The foreign keys keep the workflow in the project and the step in the workflow.
+
+### Tag (`tags`)
+A label shared by projects, vendors, documents and transactions. Plan: [`intents/tags.md`](intents/tags.md).
+
+- Fields: `name` (unique, ignoring case), `description?`, `archived_at?` (stays on the records it's on, but can't be added to others).
+- A tag in use can't be deleted (`Restrict`); archive it instead.
+
+### Tagging (`taggings`)
+One tag on one record: `tag_id`, and exactly one of `project_id?`, `vendor_id?`, `document_id?`, `transaction_id?`.
+
+- One row per tag and record. Deleted with its record; `deleteDocument`, which keeps the row, removes them too.
+- Tags can change on a transaction already sent to the accountant: they aren't part of the locked rows.
+- A new taggable model gets its own column here.
+
+### Completion (`completions`)
+One due date of a repeating project, workflow or step, done.
+
+- Fields: exactly one of `project_id?`, `workflow_id?`, `step_id?`; `due_date`, `completed_date` (when it was really done), `marked_by_id?` (`SetNull`).
+- One row per record and due date. Deleted with its record.
+
+**Repeats:** projects, workflows and steps have `repeat_start_date?`, `repeat_every?` and `repeat_unit?` (all three or none), e.g. 2027-01-31, 1, `MONTH`, plus `repeat_week?` for a weekday of the month: 1 to 4 for the first to fourth of the start date's weekday, -1 for the last. The API shows them as one `schedule`. Future due dates aren't stored: the API works them out, always from the first one, so month ends stay at the month's end. Late work moves nothing; only changing the schedule does.
+
+### Note (`notes`)
+A note an admin wrote on a record. A record can have many; each note is on exactly one. Only projects can have notes for now.
+
+- Fields: `notable_type` (`PROJECT`), `notable_id`, `user_id` (who wrote it), `body`. All required.
+- No foreign key to the record, so triggers check it exists and delete its notes with it. Another model needs an enum value, a case in `notes_check` and a delete trigger.
+- An account that wrote notes can't be deleted (`Restrict`).
+- Any signed-in user can read notes; admins write them.
+
 ### User (`users`)
 A sign-in account. A person can sign in only if their email has a row here.
 
@@ -226,7 +369,7 @@ A file in the bucket or an outside link.
 | `title`, `description` | text, text? | |
 | `url` | text | `/files/...` for stored files, a full URL for links |
 | `sort_order` | int | |
-| `resource_type` | `UNIT` / `PERSON` / `BUILDING` / `COMMITTEE`? | the owner's type; null = a generic document |
+| `resource_type` | `UNIT` / `PERSON` / `BUILDING` / `COMMITTEE` / `PROJECT` / `VENDOR` / `TRANSACTION_GROUP` / `TRANSACTION`? | the owner's type; null = a generic document |
 | `resource_id` | uuid? | the owner's id; set together with `resource_type` (checked) |
 | `archived_at` | timestamp? | hidden from lists by default (`filterByStatus`) |
 | `deleted_at` | timestamp? | set by `deleteDocument`; the API then treats the document as gone |
@@ -239,7 +382,7 @@ A file in the bucket or an outside link.
 
 **Owners:**
 - **No foreign key:** `resource_id` points to a different table depending on `resource_type`. The API checks the owner exists, and refuses to delete an owner that still has documents.
-- **Who can read:** unit and person documents are private to admins and that unit's or person's own account. Building, committee and generic documents are open to any signed-in user.
+- **Who can read:** unit and person documents are private to admins and that unit's or person's own account. Transaction group documents are for admins and guests; a transaction's documents follow the transaction (a unit's are private). All others are open to any signed-in user.
 
 ### DocumentSection (`document_sections`)
 A link to part of a document, e.g. one section of a statute.
@@ -252,31 +395,57 @@ A link to part of a document, e.g. one section of a statute.
 | Enum | Values |
 |---|---|
 | `ResidentType` | `OWNER`, `TENANT`, `OTHER` |
+| `TransacteeType` | `UNIT`, `PROJECT` |
+| `NotableType` | `PROJECT` |
+| `RepeatUnit` | `DAY`, `WEEK`, `MONTH`, `YEAR` |
 | `TransactionKind` | `CHARGE`, `PAYMENT` |
 | `TransactionCategory` | `MAINTENANCE`, `SPECIAL_ASSESSMENT`, `LATE_FEE`, `OTHER` |
 | `PaymentMethod` | `CHECK`, `ACH`, `CARD`, `OTHER` |
 | `CommitteeType` | `BOARD`, `DISCIPLINARY`, `BUILDING_MANAGEMENT` |
+| `ProjectStatus` | `PENDING`, `ACTIVE`, `COMPLETED`, `CLOSED`, `CANCELLED` |
+| `VendorCredentialType` | `LICENSE`, `CERTIFICATION`, `INSURANCE`, `OTHER` |
 | `DocumentKind` | `FILE`, `LINK` |
-| `DocumentResourceType` | `UNIT`, `PERSON`, `BUILDING`, `COMMITTEE` |
+| `DocumentResourceType` | `UNIT`, `PERSON`, `BUILDING`, `COMMITTEE`, `PROJECT`, `VENDOR`, `TRANSACTION_GROUP`, `TRANSACTION` |
 | `DocumentType` | `GENERAL`, `MINUTE`, `FINANCIAL`, `LEGAL`, `NOTICE`, `OFFICIAL` |
 
 **GraphQL-only enums,** not stored:
-- `PersonStatus` and `DocumentStatus`: `ACTIVE`, `ARCHIVED`, `ALL`, list filters
+- `PersonStatus`, `DocumentStatus`, `WorkflowStatus` and `VendorStatus`: `ACTIVE`, `ARCHIVED`, `ALL`, list filters
 - `AccessStatus`: `NOT_INVITED`, `INVITED`, `EXPIRED`, `ACTIVE`
 - `UnitRelation`: `OWNER`, `OWNER_RESIDENT`, `TENANT`, `OTHER`, used when saving a person
 
 ## Rules the database enforces
-Added in the hand-written tail of `0_init`, because Prisma can't define them:
+Added by hand to `0_init` and `projects_vendors_ledger`, because Prisma can't define them:
 
 | Rule | Table |
 |---|---|
-| `year` generated from `date` | `unit_transactions` |
+| `year` generated from `date` | `transaction_groups` |
 | `resource_type` and `resource_id` both set or both null | `documents` |
 | `namespace_prefix` is a lowercase slug path | `documents` |
 | `end_date >= start_date` | `committees`, `committee_members` |
 | `max_members >= 1` | `committees` |
 | `code` matches `^[A-Z][A-Z0-9_]*$` | `roles` |
 | `max_holders >= 1` | `roles` |
+| `slug` is a lowercase slug | `projects` |
+| end date not before the start date, projected and actual each | `projects`, `workflows`, `workflow_steps` |
+| end or expiry date not before the start or issue date | `vendor_assignments`, `vendor_credentials` |
+| a step needs its workflow | `vendor_assignments` |
+| `coverage_cents >= 0`; `amount_cents > 0` | `vendor_credentials`; `funding_directives` |
+| tag names are unique ignoring case, and not blank | `tags` |
+| exactly one of the record columns is set | `taggings` |
+| `repeat_start_date`, `repeat_every` and `repeat_unit` are set together, `repeat_every > 0`; `repeat_week` is 1 to 4 or -1, with `MONTH` or `YEAR` only | `projects`, `workflows`, `workflow_steps` |
+| exactly one of the record columns is set, one row per due date | `completions` |
+| the text isn't blank; the record exists, and its notes are deleted with it (triggers) | `notes` |
+| the unit or project exists, and can't be deleted while it has transactions (triggers) | `transactions`, `units`, `projects` |
+| a payment applies only to a charge of the same unit or project (trigger) | `transactions` |
+| amounts are negative in a reversing group and positive elsewhere (trigger) | `transactions` |
+| a charge has a description | `transactions` |
+| only projects' transactions have a vendor | `transactions` |
+| a sent group and its transactions can't change; nor can the transactions of a reversed group (triggers) | `transaction_groups`, `transactions` |
+| a group is reversed at most once, and a reversal can't be reversed | `transaction_groups` |
+| stored totals follow every transaction (trigger) | `units`, `projects`, `vendors`, `funding_directives` |
+| no circles, including through several rows (triggers that lock the project or workflow) | `workflows`, `step_parents` |
+| one first workflow per project, one child per workflow (unique, nulls equal, checked at commit) | `workflows` |
+| one starting step per workflow (trigger, checked at commit) | `workflow_steps`, `step_parents` |
 
 **Also enforced by the database:**
 - **Unique:**
@@ -290,7 +459,10 @@ Added in the hand-written tail of `0_init`, because Prisma can't define them:
 
 **Enforced by the API only:**
 - the seat rules (under CommitteeMember)
+- the completion rules for steps and workflows ([`intents/projects.md`](intents/projects.md))
 - document owners exist
+- a project's transactions use only its own funding directives
+- a vendor isn't assigned to the same place twice for overlapping dates
 - archived people are hidden
 - deleted documents are hidden
 
@@ -311,21 +483,24 @@ Added in the hand-written tail of `0_init`, because Prisma can't define them:
 | GraphQL field | Worked out from |
 |---|---|
 | `Unit.ownerCount`, `residentCount`, `tenantCount` | counts of active people's rows, loaded with the units |
-| `Unit.balanceCents` | charges minus payments; positive means the unit owes money |
+| `balanceCents` on Unit, Project and Vendor | the stored `charged_cents` minus `paid_cents`; positive means money is owed |
+| `TransactionGroup.chargedCents`, `paidCents` | its transactions |
+| `schedule` on Project, Workflow and WorkflowStep | the four `repeat_*` columns as a frequency, a day rule and a label |
+| `nextDueDate` on Project, Workflow and WorkflowStep | the oldest due date of the schedule without a completion; null when it doesn't repeat, has ended or has none left |
 | `UnitResident.isOwner`, `UnitOwner.isResident` | the other table |
 | `Person.isMember` | an active person who owns a unit |
 | `Person.access` | the user row: no row → NOT_INVITED; signed in → ACTIVE; invite sent more than 7 days ago → EXPIRED; otherwise INVITED |
 | `Building.address` | street, city, state and zip |
 | `Committee.isActive`, `CommitteeMember.isCurrent` | today against the dates |
 | `board`, `BoardMember` | the current BOARD committee's seats, flattened for display |
+| `Project.isOngoing` | no `projected_end_date` |
+| `Transaction.paidCents`, `Transaction.balanceCents` | charges only: the payments that apply to it, and what is still owed; null on payments and reversals |
+| `Project.percentComplete`, `Workflow.percentComplete` | done steps ÷ all steps (a project leaves out archived workflows) |
+| `WorkflowStep.isReady`, `waitingOn`, `Workflow.currentSteps` | the steps' links and actual end dates |
 | `Document.url` | a full URL on the API for stored files |
 
 ## Changing the model
-- **While production isn't in real use,** schema changes are folded into `0_init`, and both databases are rebuilt:
-  1. Edit `prisma/schema.prisma`.
-  2. Regenerate the migration with `npx prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script`.
-  3. Keep the hand-written tail (generated columns and checks) at the end.
-  4. Run `yarn generate`.
-- **Moving data:** when the change is too big for a plain restore, as with committees, a one-off transform copies the data across.
-- **Once the site is live:** changes become normal Prisma migrations instead (`prisma migrate dev`).
+- **One migration per deploy.** All schema changes since the last API deploy go into a single new migration. It stays local, and is rewritten if the schema changes again, until it's deployed. After that it's never edited.
+- **What's live, and since when:** "Live dates" in [`intents/deployment-plan.md`](intents/deployment-plan.md). Now: `0_init`. Next: `projects_vendors_ledger`.
+- **How to:** the README's section 10. Rules Prisma can't define are SQL written by hand at the end of the migration.
 - **Seeds:** [`scripts/seed.ts`](scripts/seed.ts) loads a JSON file in this shape into an empty database; see the README's "Seed data".

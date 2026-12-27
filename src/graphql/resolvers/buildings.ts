@@ -8,6 +8,7 @@ import type {
 import { currentCommittee } from './committees.ts'
 import { assertNoDocuments, withStatus } from './documents.ts'
 import { activePerson } from './personFields.ts'
+import { projectOrder } from './projects.ts'
 
 /** Loads units with their active owner and resident counts in the same query (no N+1). */
 export const unitCountsInclude = {
@@ -42,12 +43,13 @@ export const buildingMutations: MutationResolvers = {
       },
     }),
   deleteBuilding: async (_parent, { id }, { prisma }) => {
-    const [units, committees] = await Promise.all([
+    const [units, committees, projects] = await Promise.all([
       prisma.unit.count({ where: { buildingId: id } }),
       prisma.committee.count({ where: { buildingId: id } }),
+      prisma.project.count({ where: { buildingId: id } }),
     ])
-    if (units > 0 || committees > 0) {
-      throw conflict('This building has units or committees. Delete or move them first.')
+    if (units > 0 || committees > 0 || projects > 0) {
+      throw conflict('This building has units, committees or projects. Delete or move them first.')
     }
     await assertNoDocuments(prisma, 'BUILDING', id)
     return prisma.building.delete({ where: { id } })
@@ -69,6 +71,11 @@ export const Building: BuildingResolvers = {
     }),
   committee: (building, { type, asOf }, { prisma }) =>
     currentCommittee(prisma, type, asOf ?? undefined, building.id),
+  projects: (building, _args, { prisma }) =>
+    prisma.project.findMany({
+      where: { buildingId: building.id },
+      orderBy: [...projectOrder],
+    }),
   documents: async (building, { type, filterByStatus }, { documentsByResource }) =>
     withStatus(await documentsByResource('BUILDING', building.id), filterByStatus, type),
 }

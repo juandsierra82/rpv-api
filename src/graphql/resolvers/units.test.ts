@@ -101,20 +101,23 @@ describe('unit mutations', () => {
     })
   })
 
-  it('deleteUnit is a CONFLICT while the unit has ledger entries', async () => {
+  it('deleteUnit is a CONFLICT while the unit has transactions', async () => {
     const prisma = mockPrisma()
-    prisma.unitTransaction.count.mockResolvedValue(1)
+    prisma.transaction.count.mockResolvedValue(1)
     await expectGraphQLError(
       run(unitMutations.deleteUnit, {}, { id: 'u1' }, mockContext(prisma)),
       'CONFLICT',
-      /ledger entries/,
+      /transactions/,
     )
+    expect(prisma.transaction.count).toHaveBeenCalledWith({
+      where: { transacteeType: 'UNIT', transacteeId: 'u1' },
+    })
     expect(prisma.unit.delete).not.toHaveBeenCalled()
   })
 
   it('deleteUnit is a CONFLICT while the unit has documents', async () => {
     const prisma = mockPrisma()
-    prisma.unitTransaction.count.mockResolvedValue(0)
+    prisma.transaction.count.mockResolvedValue(0)
     prisma.document.count.mockResolvedValue(1)
     await expectGraphQLError(
       run(unitMutations.deleteUnit, {}, { id: 'u1' }, mockContext(prisma)),
@@ -127,9 +130,9 @@ describe('unit mutations', () => {
     expect(prisma.unit.delete).not.toHaveBeenCalled()
   })
 
-  it('deleteUnit deletes a unit with no ledger entries or documents', async () => {
+  it('deleteUnit deletes a unit with no transactions or documents', async () => {
     const prisma = mockPrisma()
-    prisma.unitTransaction.count.mockResolvedValue(0)
+    prisma.transaction.count.mockResolvedValue(0)
     prisma.document.count.mockResolvedValue(0)
     await run(unitMutations.deleteUnit, {}, { id: 'u1' }, mockContext(prisma))
     expect(prisma.unit.delete).toHaveBeenCalledWith({ where: { id: 'u1' } })
@@ -276,30 +279,22 @@ describe('Unit fields', () => {
     await expect(run(Unit.owners, unit, {}, mockContext(prisma))).resolves.toEqual([])
   })
 
-  it('transactions are newest first, filtered by year and person when given', async () => {
-    const prisma = mockPrisma()
-    const transactions = mockRelation(prisma.unit, 'transactions', [])
-    const orderBy = [{ date: 'desc' }, { createdAt: 'desc' }]
-    await run(Unit.transactions, unit, {}, mockContext(prisma))
-    expect(transactions).toHaveBeenLastCalledWith({
-      where: { year: undefined, personId: undefined },
-      orderBy,
-    })
-    await run(Unit.transactions, unit, { year: 2027, personId: 'p1' }, mockContext(prisma))
-    expect(transactions).toHaveBeenLastCalledWith({
-      where: { year: 2027, personId: 'p1' },
-      orderBy,
-    })
+  it("transactions come from the request's batch loader, filtered by year and person", async () => {
+    const first = { id: 't1', personId: 'p1', group: { year: 2027 } }
+    const second = { id: 't2', personId: null, group: { year: 2027 } }
+    const third = { id: 't3', personId: 'p1', group: { year: 2026 } }
+    const transactionsByTransactee = vi.fn().mockResolvedValue([first, second, third])
+    const context = mockContext(mockPrisma(), { transactionsByTransactee })
+    const list = (args: object) => run(Unit.transactions, unit, args, context)
+    await expect(list({})).resolves.toEqual([first, second, third])
+    await expect(list({ year: 2027 })).resolves.toEqual([first, second])
+    await expect(list({ year: 2027, personId: 'p1' })).resolves.toEqual([first])
+    expect(transactionsByTransactee).toHaveBeenCalledWith('UNIT', 'u1')
   })
 
-  it('balanceCents is charges minus payments', async () => {
-    const prisma = mockPrisma()
-    const transactions = mockRelation(prisma.unit, 'transactions', [
-      { kind: 'CHARGE', amountCents: 25000 },
-      { kind: 'PAYMENT', amountCents: 10000 },
-    ])
-    await expect(run(Unit.balanceCents, unit, {}, mockContext(prisma))).resolves.toBe(15000)
-    expect(transactions).toHaveBeenCalledWith({ select: { kind: true, amountCents: true } })
+  it('balanceCents is the stored charges minus payments', async () => {
+    const totals = { ...unit, chargedCents: 25000, paidCents: 10000 }
+    await expect(run(Unit.balanceCents, totals, {}, mockContext(mockPrisma()))).resolves.toBe(15000)
   })
 
   it("documents come from the request's batch loader", async () => {

@@ -65,6 +65,25 @@ describe('fileAccess', () => {
     )
   })
 
+  it.each(['BUILDING', 'COMMITTEE', 'PROJECT', 'VENDOR'])(
+    "serves a %s's file to any signed-in user",
+    async (resourceType) => {
+      const prisma = mockPrisma()
+      prisma.document.findMany.mockResolvedValue([{ resourceType, resourceId: 'r1' }])
+      expect((await open(prisma, '/minutes/january.pdf', resident)).result).toBe('next')
+    },
+  )
+
+  it("serves a transaction group's file only to an admin", async () => {
+    const prisma = mockPrisma()
+    prisma.document.findMany.mockResolvedValue([
+      { resourceType: 'TRANSACTION_GROUP', resourceId: 'g1' },
+    ])
+    const admin = { ...resident, isAdmin: true }
+    expect((await open(prisma, '/invoices/roof.pdf', resident)).result).toBe(403)
+    expect((await open(prisma, '/invoices/roof.pdf', admin)).result).toBe('next')
+  })
+
   it('403s a malformed path', async () => {
     const prisma = mockPrisma()
     expect((await open(prisma, '/%E0%A4%A', resident)).result).toBe(403)

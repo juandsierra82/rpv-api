@@ -113,15 +113,21 @@ describe('building mutations', () => {
     )
   })
 
-  it('deleteBuilding is a CONFLICT while it has units, committees or documents', async () => {
+  it('deleteBuilding is a CONFLICT while it has units, committees, projects or documents', async () => {
     const prisma = mockPrisma()
     const context = mockContext(prisma)
     prisma.unit.count.mockResolvedValueOnce(21).mockResolvedValue(0)
     prisma.committee.count.mockResolvedValue(0)
+    prisma.project.count.mockResolvedValueOnce(0).mockResolvedValueOnce(1).mockResolvedValue(0)
     await expectGraphQLError(
       run(buildingMutations.deleteBuilding, {}, { id: 'b1' }, context),
       'CONFLICT',
-      /units or committees/,
+      /units, committees or projects/,
+    )
+    await expectGraphQLError(
+      run(buildingMutations.deleteBuilding, {}, { id: 'b1' }, context),
+      'CONFLICT',
+      /units, committees or projects/,
     )
     prisma.document.count.mockResolvedValueOnce(1).mockResolvedValue(0)
     await expectGraphQLError(

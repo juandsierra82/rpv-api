@@ -7,10 +7,11 @@ import type {
   UnitResidentResolvers,
   UnitResolvers,
 } from '../generated/resolvers-types.ts'
-import { balanceFields, balanceStatus, calculateBalanceCents } from '../../ledger/balance.ts'
+import { balanceCents, balanceStatus } from '../../ledger/balance.ts'
 import { badUserInput, conflict, notNull } from '../errors.ts'
 import type { GraphQLContext } from '../context.ts'
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.ts'
+import { matchesFilters } from '../transactionsByTransactee.ts'
 import { assertNoDocuments, withStatus } from './documents.ts'
 import type { UnitParent } from '../models.ts'
 import { unitCountsInclude } from './buildings.ts'
@@ -119,8 +120,10 @@ export const unitMutations: MutationResolvers = {
       data: { number: notNull(input.number, 'number'), floor: notNull(input.floor, 'floor') },
     }),
   deleteUnit: async (_parent, { id }, { prisma }) => {
-    if ((await prisma.unitTransaction.count({ where: { unitId: id } })) > 0) {
-      throw conflict('This unit has ledger entries. Delete them before deleting the unit.')
+    if (
+      (await prisma.transaction.count({ where: { transacteeType: 'UNIT', transacteeId: id } })) > 0
+    ) {
+      throw conflict('This unit has transactions. Delete them before deleting the unit.')
     }
     await assertNoDocuments(prisma, 'UNIT', id)
     return prisma.unit.delete({ where: { id } })
@@ -154,19 +157,6 @@ export const unitMutations: MutationResolvers = {
     prisma.unitResident.delete({ where: { id } }),
 }
 
-/** The unit's balance, or null when the caller may not see it. */
-async function readableBalanceCents(
-  unitId: string,
-  { prisma, access }: GraphQLContext,
-): Promise<number | null> {
-  if (!(await access.canReadUnit(unitId))) return null
-  return calculateBalanceCents(
-    (await prisma.unit
-      .findUnique({ where: { id: unitId } })
-      .transactions({ select: balanceFields })) ?? [],
-  )
-}
-
 /**
  * Active owner and resident counts. Lists load them with the units (`unitCountsInclude`); a unit
  * from elsewhere gets one query, which Prisma batches across a list.
@@ -196,24 +186,22 @@ export const Unit: UnitResolvers = {
       where: { type: 'TENANT', person: personStatusWhere(filterByStatus) },
       orderBy: residentOrder,
     })) ?? [],
-  transactions: async (unit, { year, personId }, { prisma, access }) => {
-    if (!(await access.canReadUnit(unit.id))) return []
-    return (
-      (await prisma.unit.findUnique({ where: { id: unit.id } }).transactions({
-        where: { year: year ?? undefined, personId: personId ?? undefined },
-        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
-      })) ?? []
-    )
-  },
+  transactions: async (unit, { personId, ...filters }, { access, transactionsByTransactee }) =>
+    (await access.canReadUnit(unit.id))
+      ? (await transactionsByTransactee('UNIT', unit.id)).filter(
+          (transaction) =>
+            matchesFilters(transaction, filters) &&
+            (personId == null || transaction.personId === personId),
+        )
+      : [],
   documents: async (unit, { filterByStatus }, { documentsByResource, access }) =>
     (await access.canReadUnit(unit.id))
       ? withStatus(await documentsByResource('UNIT', unit.id), filterByStatus)
       : [],
-  balanceCents: (unit, _args, context) => readableBalanceCents(unit.id, context),
-  balanceStatus: async (unit, _args, context) => {
-    const cents = await readableBalanceCents(unit.id, context)
-    return cents === null ? null : balanceStatus(cents)
-  },
+  balanceCents: async (unit, _args, { access }) =>
+    (await access.canReadUnit(unit.id)) ? balanceCents(unit) : null,
+  balanceStatus: async (unit, _args, { access }) =>
+    (await access.canReadUnit(unit.id)) ? balanceStatus(balanceCents(unit)) : null,
   building: (unit, _args, { prisma }) =>
     prisma.building.findUniqueOrThrow({ where: { id: unit.buildingId } }),
   ownerCount: async (unit, _args, { prisma }) => (await countsOf(unit, prisma)).owners,

@@ -6,6 +6,7 @@ import type {
   PersonAccess,
   PersonResolvers,
 } from '../generated/resolvers-types.ts'
+import { deleteAccount } from './users.ts'
 
 /** How long an invitation's temporary password works (the user pool's UnusedAccountValidityDays). */
 export const INVITE_DAYS = 7
@@ -99,7 +100,7 @@ export const inviteMutations: MutationResolvers = {
     if (user.id === currentUser?.id) throw conflict("You can't remove your own access.")
     await prisma.$transaction(async (tx) => {
       // Identities go with it (cascade); sign-in links it created keep existing without a creator.
-      await tx.user.delete({ where: { id: user.id } })
+      await deleteAccount(tx, user.id)
       await cognitoAdmin?.remove(user.email)
     })
     return person

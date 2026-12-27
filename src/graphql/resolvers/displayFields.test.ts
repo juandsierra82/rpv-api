@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { denyAll, mockContext, mockPrisma, mockRelation, run } from '../../test/helpers.ts'
 import { Document } from './documents.ts'
 import { Person } from './people.ts'
-import { UnitTransaction } from './transactions.ts'
+import { Transaction } from './transactions.ts'
 import { Unit } from './units.ts'
 
 // Fields that save the frontend from knowing how the data is stored.
@@ -55,42 +55,35 @@ describe('Unit counts', () => {
 })
 
 describe('Unit.balanceStatus', () => {
-  const unit = { id: 'u1' }
+  const unit = { id: 'u1', chargedCents: 5000, paidCents: 0 }
 
   it.each([
-    [[{ kind: 'CHARGE', amountCents: 5000 }], 'OWES'],
-    [[{ kind: 'PAYMENT', amountCents: 5000 }], 'CREDIT'],
-    [
-      [
-        { kind: 'CHARGE', amountCents: 5000 },
-        { kind: 'PAYMENT', amountCents: 5000 },
-      ],
-      'PAID_UP',
-    ],
-    [[], 'PAID_UP'],
-  ])('%j is %s', async (entries, status) => {
-    const prisma = mockPrisma()
-    mockRelation(prisma.unit, 'transactions', entries)
-    await expect(run(Unit.balanceStatus, unit, {}, mockContext(prisma))).resolves.toBe(status)
+    [5000, 0, 'OWES'],
+    [0, 5000, 'CREDIT'],
+    [5000, 5000, 'PAID_UP'],
+    [0, 0, 'PAID_UP'],
+  ])('%i charged and %i paid is %s', async (chargedCents, paidCents, status) => {
+    const context = mockContext(mockPrisma())
+    await expect(
+      run(Unit.balanceStatus, { ...unit, chargedCents, paidCents }, {}, context),
+    ).resolves.toBe(status)
   })
 
   it('is null when the caller may not see the balance', async () => {
-    const prisma = mockPrisma()
     await expect(
-      run(Unit.balanceStatus, unit, {}, mockContext(prisma, { access: denyAll() })),
+      run(Unit.balanceStatus, unit, {}, mockContext(mockPrisma(), { access: denyAll() })),
     ).resolves.toBeNull()
-    expect(prisma.unit.findUnique).not.toHaveBeenCalled()
   })
 })
 
-describe('UnitTransaction.signedAmountCents', () => {
+describe('Transaction.signedAmountCents', () => {
   it('is positive for a charge and negative for a payment', async () => {
     const context = mockContext(mockPrisma())
     await expect(
-      run(UnitTransaction.signedAmountCents, { kind: 'CHARGE', amountCents: 1200 }, {}, context),
+      run(Transaction.signedAmountCents, { kind: 'CHARGE', amountCents: 1200 }, {}, context),
     ).resolves.toBe(1200)
     await expect(
-      run(UnitTransaction.signedAmountCents, { kind: 'PAYMENT', amountCents: 1200 }, {}, context),
+      run(Transaction.signedAmountCents, { kind: 'PAYMENT', amountCents: 1200 }, {}, context),
     ).resolves.toBe(-1200)
   })
 })

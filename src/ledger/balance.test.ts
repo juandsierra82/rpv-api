@@ -1,23 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { balanceStatus, calculateBalanceCents, signedAmountCents } from './balance.ts'
+import { balanceCents, balanceStatus, signedAmountCents } from './balance.ts'
 
-describe('calculateBalanceCents', () => {
-  it('is 0 with no entries', () => {
-    expect(calculateBalanceCents([])).toBe(0)
-  })
-
-  it('adds charges and subtracts payments', () => {
-    expect(
-      calculateBalanceCents([
-        { kind: 'CHARGE', amountCents: 25000 },
-        { kind: 'CHARGE', amountCents: 5000 },
-        { kind: 'PAYMENT', amountCents: 10000 },
-      ]),
-    ).toBe(20000)
-  })
-
-  it('goes negative when payments exceed charges (a credit)', () => {
-    expect(calculateBalanceCents([{ kind: 'PAYMENT', amountCents: 10000 }])).toBe(-10000)
+describe('balanceCents', () => {
+  it.each([
+    [0, 0, 0],
+    [30000, 10000, 20000],
+    [0, 10000, -10000],
+  ])('%i charged and %i paid is %i', (chargedCents, paidCents, expected) => {
+    expect(balanceCents({ chargedCents, paidCents })).toBe(expected)
   })
 })
 

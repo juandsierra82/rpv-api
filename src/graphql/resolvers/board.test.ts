@@ -9,6 +9,7 @@ const servingOn = (date: Date) => ({
     { OR: [{ endDate: null }, { endDate: { gte: date } }] },
   ],
 })
+const notEndedBy = (date: Date) => ({ OR: [{ endDate: null }, { endDate: { gte: date } }] })
 const activeOnly = { person: { archivedAt: null } }
 const list = {
   include: { person: true, role: true },
@@ -35,7 +36,7 @@ describe('board queries', () => {
       orderBy: { startDate: 'desc' },
     })
     expect(prisma.committeeMember.findMany).toHaveBeenCalledWith({
-      where: { committeeId: 'c-board', ...servingOn(day('2027-03-15')), ...activeOnly },
+      where: { committeeId: 'c-board', ...notEndedBy(day('2027-03-15')), ...activeOnly },
       ...list,
     })
   })

@@ -22,6 +22,8 @@ import {
   isStoredFile,
   requireStorage,
 } from '../storedUploads.ts'
+import { transactionInclude } from '../transactionsByTransactee.ts'
+import { hasTags, tagList, toTags } from './tags.ts'
 
 /**
  * Deleted documents (`deletedAt` set) are kept with their files, but the API treats them as gone:
@@ -154,34 +156,48 @@ async function checkResource(
     PERSON: () => prisma.person.findUnique(where),
     BUILDING: () => prisma.building.findUnique(where),
     COMMITTEE: () => prisma.committee.findUnique(where),
+    PROJECT: () => prisma.project.findUnique(where),
+    VENDOR: () => prisma.vendor.findUnique(where),
+    TRANSACTION_GROUP: () => prisma.transactionGroup.findUnique(where),
+    TRANSACTION: () => prisma.transaction.findUnique(where),
   }[resourceType]()
-  if (!exists) throw badUserInput(`No ${resourceType.toLowerCase()} with id ${resourceId}.`)
+  if (!exists) throw badUserInput(`No ${resourceName(resourceType)} with id ${resourceId}.`)
 }
 
+const resourceName = (type: DocumentResourceType) => type.toLowerCase().replace('_', ' ')
+
 export async function assertNoDocuments(
-  prisma: PrismaClient,
+  prisma: Prisma.TransactionClient,
   resourceType: DocumentResourceType,
   resourceId: string,
 ): Promise<void> {
   if ((await prisma.document.count({ where: { resourceType, resourceId, ...notDeleted } })) > 0) {
     throw conflict(
-      `This ${resourceType.toLowerCase()} has documents. Delete them or move them first.`,
+      `This ${resourceName(resourceType)} has documents. Delete them or move them first.`,
     )
   }
 }
 
 /**
  * Who may read a resource's documents: unit documents need your own unit, person documents
- * yourself (admins and sign-in link guests read everything). Building and committee documents are
- * for any signed-in user, which the auth plugin already requires.
+ * yourself, transaction group documents an admin or guest, who read everything, and a transaction's
+ * documents whatever its unit or project needs. The others are
+ * for any signed-in user, which the auth plugin and /files already require.
  */
-async function canReadResource(
+export async function canReadResource(
+  prisma: PrismaClient,
   access: Access,
   resourceType: DocumentResourceType,
   resourceId: string,
 ): Promise<boolean> {
   if (resourceType === 'UNIT') return access.canReadUnit(resourceId)
   if (resourceType === 'PERSON') return access.canReadPerson(resourceId)
+  if (resourceType === 'TRANSACTION_GROUP') return access.readsEverything
+  if (resourceType === 'TRANSACTION') {
+    const transaction = await prisma.transaction.findUnique({ where: { id: resourceId } })
+    if (!transaction) return false
+    return transaction.transacteeType === 'PROJECT' || access.canReadUnit(transaction.transacteeId)
+  }
   return true
 }
 
@@ -191,7 +207,7 @@ export const documentQueries: QueryResolvers = {
     { resourceType, resourceId, type, filterByStatus },
     { prisma, access },
   ) => {
-    if (!(await canReadResource(access, resourceType, resourceId))) return []
+    if (!(await canReadResource(prisma, access, resourceType, resourceId))) return []
     return prisma.document.findMany({
       where: {
         resourceType,
@@ -203,16 +219,21 @@ export const documentQueries: QueryResolvers = {
       orderBy: [...documentOrder],
     })
   },
-  documents: (_parent, { namespacePrefix, filterByStatus }, { prisma }) =>
+  documents: (_parent, { namespacePrefix, filterByStatus, tagIds }, { prisma }) =>
     prisma.document.findMany({
-      where: genericDocuments(namespacePrefix, filterByStatus),
+      where: { ...genericDocuments(namespacePrefix, filterByStatus), ...hasTags(tagIds) },
       orderBy: [...documentOrder],
     }),
   document: async (_parent, { id }, { prisma, access }) => {
     const document = await prisma.document.findFirst({ where: { id, ...notDeleted } })
     if (document?.resourceType && document.resourceId) {
-      const allowed = await canReadResource(access, document.resourceType, document.resourceId)
-      if (!allowed) throw forbidden('You can only see documents of your own unit or yourself.')
+      const allowed = await canReadResource(
+        prisma,
+        access,
+        document.resourceType,
+        document.resourceId,
+      )
+      if (!allowed) throw forbidden('You do not have permission to see this document.')
     }
     return document
   },
@@ -302,7 +323,10 @@ export const documentMutations: MutationResolvers = {
   // Marks it deleted; the row, its sections and its file are kept (see notDeleted).
   deleteDocument: async (_parent, { id }, { prisma }) => {
     await liveDocument(prisma, id)
-    return prisma.document.update({ where: { id }, data: { deletedAt: new Date() } })
+    return prisma.document.update({
+      where: { id },
+      data: { deletedAt: new Date(), taggings: { deleteMany: {} } },
+    })
   },
   archiveDocument: async (_parent, { id, archivedAt }, { prisma }) => {
     if (archivedAt && archivedAt.getTime() > Date.now()) {
@@ -351,6 +375,8 @@ async function liveSection(prisma: PrismaClient, id: string): Promise<void> {
 }
 
 export const Document: DocumentResolvers = {
+  tags: async (document, _args, { prisma }) =>
+    toTags(await prisma.document.findUnique({ where: { id: document.id } }).taggings(tagList)),
   folderName: (document) => folderName(document.namespacePrefix),
   url: (document, _args, { apiUrl }) => fileUrl(document.url, apiUrl),
   requiresSignIn: (document) => isStoredFile(document.url),
@@ -373,5 +399,24 @@ export const Document: DocumentResolvers = {
   committee: (document, _args, { prisma }) =>
     document.resourceType === 'COMMITTEE' && document.resourceId
       ? prisma.committee.findUnique({ where: { id: document.resourceId } })
+      : null,
+  project: (document, _args, { prisma }) =>
+    document.resourceType === 'PROJECT' && document.resourceId
+      ? prisma.project.findUnique({ where: { id: document.resourceId } })
+      : null,
+  vendor: (document, _args, { prisma }) =>
+    document.resourceType === 'VENDOR' && document.resourceId
+      ? prisma.vendor.findUnique({ where: { id: document.resourceId } })
+      : null,
+  transaction: (document, _args, { prisma }) =>
+    document.resourceType === 'TRANSACTION' && document.resourceId
+      ? prisma.transaction.findUnique({
+          where: { id: document.resourceId },
+          include: transactionInclude,
+        })
+      : null,
+  transactionGroup: (document, _args, { prisma }) =>
+    document.resourceType === 'TRANSACTION_GROUP' && document.resourceId
+      ? prisma.transactionGroup.findUnique({ where: { id: document.resourceId } })
       : null,
 }
